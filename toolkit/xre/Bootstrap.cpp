@@ -83,6 +83,9 @@ static BOOL CALLBACK GeckoW10mInitLogLock(PINIT_ONCE, PVOID, PVOID*) {
 }
 
 void AppendLine(const wchar_t* variable, const char* text) {
+  wchar_t disabled[2]{};
+  if (::GetEnvironmentVariableW(L"DESKTOPMODE_DISABLE_LOGGING", disabled, 2) == 1 &&
+      disabled[0] == L'1') return;
   ::InitOnceExecuteOnce(&gGeckoW10mLogLockOnce, GeckoW10mInitLogLock, nullptr,
                         nullptr);
   ::EnterCriticalSection(&gGeckoW10mLogLock);

@@ -19,7 +19,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
 });
 
 const ABOUT_URL = "about:newtab";
-const DEFAULT_NEW_TAB_URL = "https://www.google.com/";
+const DEFAULT_NEW_TAB_URL = ABOUT_URL;
 const PREF_ACTIVITY_STREAM_DEBUG = "browser.newtabpage.activity-stream.debug";
 // AboutHomeStartupCache needs us in "quit-application", so stay alive longer.
 // TODO: We could better have a shared async shutdown blocker?

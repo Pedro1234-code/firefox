@@ -196,7 +196,9 @@ Preferences.addSetting(
 );
 
 function geckoVersionControlConfig(config) {
-    let version = AppConstants.MOZ_APP_VERSION_DISPLAY;
+    let version = AppConstants.MOZ_UWP
+      ? "160.0"
+      : AppConstants.MOZ_APP_VERSION_DISPLAY;
     let distribution;
     let distributionId;
     let releaseNotesURL = "";

@@ -817,19 +817,19 @@ update-in-progress-cancel-button = &Continue
 
 gecko-port-heading =
     .label = About the Windows 10 Mobile port
-    .description = Gecko is Firefox — the { -brand-short-name } engine — running on Windows 10 Mobile.
+    .description = Strawfox is a Firefox-based browser for Windows and Xbox.
 
 # $version (string) - the port's own version, e.g. 155.1.0.42
 gecko-port-version =
     .label = Port version: { $version }
-    .description = The first number is the Gecko engine version, the last is the build number.
+    .description = The first number is the browser version and the last is the build number.
 
 gecko-default-browser =
     .label = Make this the default browser
     .description = Opens the system settings: Default apps → Web browser.
 
 gecko-port-author =
-    .label = Ported by Computershik
+    .label = Ported by Pedro and Computershik73
     .description = Porting, building and debugging on the device.
 
 gecko-port-4pda =

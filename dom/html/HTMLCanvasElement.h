@@ -358,6 +358,12 @@ class HTMLCanvasElement final : public nsGenericHTMLElement,
   OffscreenCanvas* GetOffscreenCanvas() const { return mOffscreenCanvas; }
   void FlushOffscreenCanvas();
 
+  // Only canvases which have been transferred to an OffscreenCanvas observe
+  // the document activity, to let the display helper know whether the frames
+  // it produces would end up on the screen at all.
+  void NotifyOwnerDocumentActivityChanged();
+  void NodeInfoChanged(Document* aOldDoc) override;
+
   layers::ImageContainer* GetImageContainer() const { return mImageContainer; }
 
   bool UsingCaptureStream() const { return !!mRequestedFrameRefreshObserver; }

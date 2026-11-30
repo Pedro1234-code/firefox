@@ -89,22 +89,36 @@ static RefPtr<gl::GLContext> CreatePrivateWindowGL(
   return context;
 }
 
+bool RenderCompositorEGL::HasSharedDeviceReset() const {
+  const auto primary = gfx::DeviceManagerDx::Get()->GetCompositorDevice();
+  return primary && FAILED(primary->GetDeviceRemovedReason());
+}
+
 gfx::DeviceResetReason RenderCompositorEGL::IsContextLost(bool force) {
-  const auto reset = RenderCompositor::IsContextLost(force);
-  if (!mPrivateDevice) return reset;
-  const HRESULT reason = mPrivateDevice->GetDeviceRemovedReason();
-  if (SUCCEEDED(reason)) return reset;
-  if (!mPrivateFailureNoted) {
+  const auto device = DiagnosticDevice();
+  const HRESULT reason = device ? device->GetDeviceRemovedReason() : S_OK;
+  if (SUCCEEDED(reason)) return RenderCompositor::IsContextLost(force);
+  if (mPrivateDevice && !mPrivateFailureNoted) {
     mPrivateFailureNoted = true;
-    GeckoW10mNote(nsPrintfCString("gfx: private-window-v1 id=%llu device-lost=0x%08lx GLreset=%u",
-        static_cast<unsigned long long>(mPrivateWindowId), static_cast<unsigned long>(reason),
-        static_cast<unsigned>(reset)).get());
+    GeckoW10mNote(nsPrintfCString("gfx: private-window-v1 id=%llu device-lost=0x%08lx",
+        static_cast<unsigned long long>(mPrivateWindowId), static_cast<unsigned long>(reason)).get());
     const HMODULE angle = ::GetModuleHandleW(L"libGLESv2.dll");
     using Dump = void (*)(void*);
     const auto dump = angle ? reinterpret_cast<Dump>(::GetProcAddress(angle, "angle_uwp_dump_device_removed")) : nullptr;
     if (dump) dump(mPrivateDevice.get());
   }
-  return reset == gfx::DeviceResetReason::OK ? gfx::DeviceResetReason::UNKNOWN : reset;
+  switch (reason) {
+    case DXGI_ERROR_DEVICE_RESET:
+      return gfx::DeviceResetReason::RESET;
+    case DXGI_ERROR_DEVICE_HUNG:
+      return gfx::DeviceResetReason::HUNG;
+    case DXGI_ERROR_DEVICE_REMOVED:
+      return gfx::DeviceResetReason::REMOVED;
+    case DXGI_ERROR_INVALID_CALL:
+      return gfx::DeviceResetReason::INVALID_CALL;
+    default:
+      return gfx::DeviceResetReason::UNKNOWN;
+  }
 }
 
 void RenderCompositorEGL::InsertFrameCompletionQuery(RenderedFrameId aFrameId) {
@@ -172,6 +186,11 @@ UniquePtr<RenderCompositor> RenderCompositorEGL::Create(
     RefPtr<gl::GLContext> context = CreatePrivateWindowGL(privateId, device, aError);
     if (!context) return nullptr;
     const bool readback = !gecko_w10m_managed_direct_present(privateId);
+    if (readback && (!context->IsSupported(gl::GLFeature::sync) ||
+                     !context->IsSupported(gl::GLFeature::map_buffer_range))) {
+      aError.AssignLiteral("PrivateGL(asynchronous readback unavailable)");
+      return nullptr;
+    }
     auto compositor = MakeUnique<RenderCompositorEGL>(aWidget, std::move(context), readback);
     GeckoW10mNote(readback ? "gfx: webapp GPU explicit framebuffer readback"
                            : "gfx: webapp GPU direct presentation");
@@ -438,7 +457,9 @@ bool RenderCompositorEGL::BeginFrame() {
         "gfx: private-window-v1 id=%llu texture-sync failed device=0x%08lx",
         static_cast<unsigned long long>(mPrivateWindowId),
         static_cast<unsigned long>(mPrivateDevice->GetDeviceRemovedReason())).get());
-    gecko_w10m_window_graphics_failed(mPrivateWindowId);
+    if (!HasSharedDeviceReset()) {
+      gecko_w10m_window_graphics_failed(mPrivateWindowId);
+    }
     return false;
   }
 #endif
@@ -477,7 +498,7 @@ RenderedFrameId RenderCompositorEGL::EndFrame(
       GeckoW10mNote("gfx: EGL D3D11 read fence signal failed");
     }
   }
-  if (mReadFenceRequired && !mReadFenceSignaled) {
+  if (mReadFenceRequired && !mReadFenceSignaled && !HasSharedDeviceReset()) {
     gl()->fFinish();
   }
 #endif
@@ -491,9 +512,15 @@ RenderedFrameId RenderCompositorEGL::EndFrame(
 #endif
 #if defined(GECKO_W10M)
   if (mReadbackSurface) {
-    if (mFullRender || !aDirtyRects.IsEmpty()) {
-      mFullRender = !PublishReadback();
+    mReadbackDirty |= mFullRender || !aDirtyRects.IsEmpty();
+    if (!PollReadback() ||
+        (mReadbackDirty && !mReadbackFence && !QueueReadback())) {
+      mPrivateSyncFailed = true;
+      if (!HasSharedDeviceReset()) {
+        gecko_w10m_window_graphics_failed(mPrivateWindowId);
+      }
     }
+    mFullRender = false;
     return frameId;
   }
   if (mPostSubBuffer && mEGLSurface != EGL_NO_SURFACE) {
@@ -770,6 +797,12 @@ LayoutDeviceIntSize RenderCompositorEGL::GetBufferSize() {
 
 #if defined(GECKO_W10M)
 void RenderCompositorEGL::DestroyReadbackTarget() {
+  if (mReadbackFence) {
+    gl()->fDeleteSync(mReadbackFence);
+    mReadbackFence = nullptr;
+  }
+  gl()->fDeleteBuffers(1, &mReadbackBuffer);
+  mReadbackBuffer = 0;
   gl()->fDeleteFramebuffers(1, &mReadbackFramebuffer);
   gl()->fDeleteRenderbuffers(1, &mReadbackDepth);
   gl()->fDeleteTextures(1, &mReadbackTexture);
@@ -842,12 +875,7 @@ bool RenderCompositorEGL::EnsureReadbackTarget() {
   return true;
 }
 
-bool RenderCompositorEGL::PublishReadback() {
-  const int width = mReadbackSize.width;
-  const int height = mReadbackSize.height;
-  const size_t stride = size_t(width) * 4;
-  if (!mReadbackPixels.SetLength(stride * height, fallible)) return false;
-
+bool RenderCompositorEGL::QueueReadback() {
   auto* context = gl();
   gl::ScopedBindFramebuffer framebuffer(context, mReadbackFramebuffer);
   GLint packBuffer, alignment, rowLength, skipRows, skipPixels;
@@ -856,53 +884,83 @@ bool RenderCompositorEGL::PublishReadback() {
   context->fGetIntegerv(LOCAL_GL_PACK_ROW_LENGTH, &rowLength);
   context->fGetIntegerv(LOCAL_GL_PACK_SKIP_ROWS, &skipRows);
   context->fGetIntegerv(LOCAL_GL_PACK_SKIP_PIXELS, &skipPixels);
-  context->fBindBuffer(LOCAL_GL_PIXEL_PACK_BUFFER, 0);
+  const int width = mReadbackSize.width;
+  const int height = mReadbackSize.height;
+  const bool allocate = !mReadbackBuffer;
+  if (allocate) {
+    context->fGenBuffers(1, &mReadbackBuffer);
+    if (!mReadbackBuffer) return false;
+  }
+  context->fBindBuffer(LOCAL_GL_PIXEL_PACK_BUFFER, mReadbackBuffer);
+  if (allocate) {
+    context->fBufferData(LOCAL_GL_PIXEL_PACK_BUFFER,
+                         size_t(width) * height * 4, nullptr,
+                         LOCAL_GL_STREAM_READ);
+  }
   context->fPixelStorei(LOCAL_GL_PACK_ALIGNMENT, 4);
   context->fPixelStorei(LOCAL_GL_PACK_ROW_LENGTH, 0);
   context->fPixelStorei(LOCAL_GL_PACK_SKIP_ROWS, 0);
   context->fPixelStorei(LOCAL_GL_PACK_SKIP_PIXELS, 0);
-  const RefPtr<ID3D11Device> device = DiagnosticDevice();
-  const HRESULT beforeRead = device ? device->GetDeviceRemovedReason() : E_POINTER;
-  const uint64_t fenceTarget = mReadFence ? mReadFence->GetFenceValue() : 0;
-  const uint64_t completedBefore = mReadFence
-      ? mReadFence->mSignalFence->GetCompletedValue() : 0;
-  const auto readStart = TimeStamp::Now();
+  // Keep the copy on the GPU queue. Reading into a CPU pointer here forced
+  // ANGLE to wait for the shared D3D11 device on the render thread.
   context->fReadPixels(0, 0, width, height, LOCAL_GL_RGBA,
-                       LOCAL_GL_UNSIGNED_BYTE, mReadbackPixels.Elements());
-  const double readMs = (TimeStamp::Now() - readStart).ToMilliseconds();
-  const GLenum readError = context->fGetError();
-  const HRESULT afterRead = device ? device->GetDeviceRemovedReason() : E_POINTER;
-  if (FAILED(afterRead) || readError != LOCAL_GL_NO_ERROR ||
-      (readMs >= 100 && mSlowReadbackNotes++ < 16)) {
-    GeckoW10mNote(nsPrintfCString(
-        "gfx: readback-boundary-v1 id=%llu frame=%llu size=%dx%d ms=%.2f "
-        "before=0x%08lx after=0x%08lx GL=0x%x fence=%llu completed-before=%llu completed-after=%llu",
-        static_cast<unsigned long long>(mPrivateWindowId),
-        static_cast<unsigned long long>(mRoutingFrame), width, height, readMs,
-        static_cast<unsigned long>(beforeRead), static_cast<unsigned long>(afterRead),
-        unsigned(readError), static_cast<unsigned long long>(fenceTarget),
-        static_cast<unsigned long long>(completedBefore),
-        static_cast<unsigned long long>(mReadFence
-            ? mReadFence->mSignalFence->GetCompletedValue() : 0)).get());
-  }
+                       LOCAL_GL_UNSIGNED_BYTE, nullptr);
   context->fPixelStorei(LOCAL_GL_PACK_ALIGNMENT, alignment);
   context->fPixelStorei(LOCAL_GL_PACK_ROW_LENGTH, rowLength);
   context->fPixelStorei(LOCAL_GL_PACK_SKIP_ROWS, skipRows);
   context->fPixelStorei(LOCAL_GL_PACK_SKIP_PIXELS, skipPixels);
   context->fBindBuffer(LOCAL_GL_PIXEL_PACK_BUFFER, packBuffer);
-  if (context->fGetError() != LOCAL_GL_NO_ERROR || readError != LOCAL_GL_NO_ERROR || FAILED(afterRead)) return false;
+  if (context->fGetError() != LOCAL_GL_NO_ERROR) return false;
 
-  // Convert GL's bottom-up RGBA to the Shell bitmap's top-down BGRA.
-  auto* data = mReadbackPixels.Elements();
-  for (int row = 0; row < height / 2; ++row) {
-    auto* top = data + stride * row;
-    auto* bottom = data + stride * (height - row - 1);
-    std::swap_ranges(top, top + stride, bottom);
+  mReadbackFence = context->fFenceSync(LOCAL_GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+  if (!mReadbackFence) return false;
+  context->fFlush();
+  mReadbackDirty = false;
+  return true;
+}
+
+bool RenderCompositorEGL::PollReadback() {
+  if (!mReadbackFence) return true;
+  auto* context = gl();
+  const auto status = context->fClientWaitSync(mReadbackFence, 0, 0);
+  if (status == LOCAL_GL_TIMEOUT_EXPIRED) return true;
+  if (status != LOCAL_GL_ALREADY_SIGNALED &&
+      status != LOCAL_GL_CONDITION_SATISFIED) {
+    return false;
   }
-  for (size_t i = 0; i < stride * height; i += 4) {
-    std::swap(data[i], data[i + 2]);
+  context->fDeleteSync(mReadbackFence);
+  mReadbackFence = nullptr;
+
+  const int width = mReadbackSize.width;
+  const int height = mReadbackSize.height;
+  const size_t stride = size_t(width) * 4;
+  const size_t length = stride * height;
+  if (!mReadbackPixels.SetLength(length, fallible)) return false;
+  GLint packBuffer;
+  context->fGetIntegerv(LOCAL_GL_PIXEL_PACK_BUFFER_BINDING, &packBuffer);
+  context->fBindBuffer(LOCAL_GL_PIXEL_PACK_BUFFER, mReadbackBuffer);
+  const auto* source = static_cast<const uint8_t*>(context->fMapBufferRange(
+      LOCAL_GL_PIXEL_PACK_BUFFER, 0, length, LOCAL_GL_MAP_READ_BIT));
+  bool valid = false;
+  if (source) {
+    // Convert bottom-up RGBA into the shell bitmap's top-down BGRA.
+    auto* output = mReadbackPixels.Elements();
+    for (int row = height - 1; row >= 0; --row) {
+      const auto* pixel = source + stride * row;
+      for (int x = 0; x < width; ++x, pixel += 4, output += 4) {
+        output[0] = pixel[2];
+        output[1] = pixel[1];
+        output[2] = pixel[0];
+        output[3] = pixel[3];
+      }
+    }
+    valid = context->fUnmapBuffer(LOCAL_GL_PIXEL_PACK_BUFFER);
   }
-  gecko_w10m_publish_managed_pixels(mWidget->GetWidgetKey(), width, height, data);
+  context->fBindBuffer(LOCAL_GL_PIXEL_PACK_BUFFER, packBuffer);
+  if (!valid) return false;
+
+  gecko_w10m_publish_managed_pixels(mWidget->GetWidgetKey(), width, height,
+                                   mReadbackPixels.Elements());
   return true;
 }
 #endif

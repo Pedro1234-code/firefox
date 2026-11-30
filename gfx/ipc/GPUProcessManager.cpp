@@ -922,9 +922,19 @@ void GPUProcessManager::OnInProcessDeviceReset(DeviceResetReason aReason,
     DisableWebRenderConfig(wr::WebRenderError::EXCESSIVE_RESETS, nsCString());
 #endif
   }
+#if defined(XP_WIN) && defined(GECKO_W10M)
+  if (gfxPlatform::IsHeadless()) {
+    // The embedded renderers own swap chains and the EGL display for the
+    // removed device. Release them before creating its replacement. Headless
+    // widgets schedule a repaint when their old session is destroyed.
+    DestroyInProcessCompositorSessions();
+    gfxWindowsPlatform::GetPlatform()->HandleDeviceReset();
+    NotifyListenersOnCompositeDeviceReset();
+    return;
+  }
+#endif
 #ifdef XP_WIN
-  // Ensure device reset handling before re-creating in process sessions.
-  // Normally nsWindow::OnPaint() already handled it.
+  // Normally nsWindow::OnPaint() handles reset before sessions are recreated.
   gfxWindowsPlatform::GetPlatform()->HandleDeviceReset();
 #endif
   DestroyInProcessCompositorSessions();

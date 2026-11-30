@@ -1130,11 +1130,9 @@ void RenderThread::UnregisterExternalImage(
     return;
   }
 
-  auto& texture = it->second;
-  if (texture->SyncObjectNeeded()) {
-    MOZ_RELEASE_ASSERT(
-        mSyncObjectNeededRenderTextures.erase(aExternalImageId) == 1);
-  }
+  // Registration already recorded whether this image needs synchronization.
+  // Unregister by ID without calling back into the texture being retired.
+  mSyncObjectNeededRenderTextures.erase(aExternalImageId);
 
   if (!IsInRenderThread()) {
     // The RenderTextureHost should be released in render thread. So, post the
@@ -1144,9 +1142,8 @@ void RenderThread::UnregisterExternalImage(
     // deletion. Then the buffer in RenderTextureHost becomes invalid. It's fine
     // for this situation. Gecko will only release the buffer if WR doesn't need
     // it. So, no one will access the invalid buffer in RenderTextureHost.
-    RefPtr<RenderTextureHost> texture = it->second;
+    mRenderTexturesDeferred.emplace_back(std::move(it->second));
     mRenderTextures.erase(it);
-    mRenderTexturesDeferred.emplace_back(std::move(texture));
     PostRunnable(NewRunnableMethod(
         "RenderThread::DeferredRenderTextureHostDestroy", this,
         &RenderThread::DeferredRenderTextureHostDestroy));
@@ -1304,6 +1301,16 @@ RenderTextureHost* RenderThread::GetRenderTexture(
   MutexAutoLock lock(mRenderTextureMapLock);
   auto it = mRenderTextures.find(aExternalImageId);
   MOZ_ASSERT(it != mRenderTextures.end());
+  if (it == mRenderTextures.end()) {
+    return nullptr;
+  }
+  return it->second;
+}
+
+RefPtr<RenderTextureHost> RenderThread::GetRenderTextureRef(
+    const wr::ExternalImageId& aExternalImageId) {
+  MutexAutoLock lock(mRenderTextureMapLock);
+  auto it = mRenderTextures.find(aExternalImageId);
   if (it == mRenderTextures.end()) {
     return nullptr;
   }

@@ -552,7 +552,12 @@ class MOZ_STACK_CLASS MessageBufferWriter {
 
  private:
   MessageWriter* writer_;
+#if defined(MOZ_UWP) && defined(HAVE_64BIT_BUILD)
+  mozilla::ipc::shared_memory::MutableMapping shmem_mapping_;
+  uint32_t shmem_offset_ = 0;
+#else
   mozilla::UniquePtr<mozilla::ipc::shared_memory::Cursor> shmem_cursor_;
+#endif
   uint32_t remaining_ = 0;
 };
 

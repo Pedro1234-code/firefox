@@ -2580,8 +2580,21 @@ int32_t nsWindowWatcher::GetWindowOpenLocation(
 
   int32_t modifiedLocation = 0;
   if (IsWindowOpenLocationModified(aModifiers, &modifiedLocation)) {
+#ifdef GECKO_W10M
+    if (modifiedLocation == nsIBrowserDOMWindow::OPEN_NEWWINDOW) {
+      return nsIBrowserDOMWindow::OPEN_NEWTAB_FOREGROUND;
+    }
+#endif
     return modifiedLocation;
   }
+
+#ifdef GECKO_W10M
+  // Site-created auxiliary windows use the normal tab provider in the UWP
+  // hosts. Preserve the opener and navigation parameters for login flows.
+  if (!(aChromeFlags & nsIWebBrowserChrome::CHROME_DOCUMENT_PIP)) {
+    return nsIBrowserDOMWindow::OPEN_NEWTAB_FOREGROUND;
+  }
+#endif
 
   // Where should we open this?
   int32_t containerPref;

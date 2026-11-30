@@ -1606,6 +1606,12 @@ EGLint SwapChain11::swapRect(DisplayD3D *displayD3D,
     snprintf(rectangle, sizeof(rectangle), "swapRect-before-copy rect=%d,%d %dx%d valid=%d",
              x, y, width, height, int(validRect));
     traceCommand(rectangle, validRect ? S_OK : E_INVALIDARG, mDiagnosticFrame <= 3);
+    // The trace has already queried device removal. Stop before touching a
+    // removed device, including the diagnostic queries and the copy draw.
+    if (mDiagnosticLost && FAILED(mRenderer->getDevice()->GetDeviceRemovedReason()))
+    {
+        return EGL_CONTEXT_LOST;
+    }
     probeProgress("before-copy");
 #endif
     if (mNeedsOffscreenTexture)
@@ -1619,6 +1625,10 @@ EGLint SwapChain11::swapRect(DisplayD3D *displayD3D,
 
 #if defined(ANGLE_ENABLE_WINDOWS_UWP)
     traceCommand("swapRect-after-copy");
+    if (mDiagnosticLost && FAILED(mRenderer->getDevice()->GetDeviceRemovedReason()))
+    {
+        return EGL_CONTEXT_LOST;
+    }
     probeProgress("after-copy");
 #endif
     EGLint result = present(displayD3D, x, y, width, height);
@@ -1658,6 +1668,11 @@ EGLint SwapChain11::copyOffscreenToBackbuffer(DisplayD3D *displayD3D,
     {
 #if defined(ANGLE_ENABLE_WINDOWS_UWP)
         traceCommand("copy-vertex-Map-failed", result);
+        if (d3d11::isDeviceLostError(result) ||
+            (mDiagnosticLost && FAILED(mRenderer->getDevice()->GetDeviceRemovedReason())))
+        {
+            return EGL_CONTEXT_LOST;
+        }
 #endif
         return EGL_BAD_ACCESS;
     }

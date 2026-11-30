@@ -276,6 +276,20 @@ XPCOMUtils.defineConstant(this, "kSaveAsType_Text", kSaveAsType_Text);
  * @param aSaveCompleteCallback [optional]
  *        A callback function to call when the save is complete.
  */
+function showDownloadsUnavailable() {
+  const context = window.gBrowser?.selectedBrowser?.browsingContext;
+  if (context) {
+    Services.prompt
+      .asyncAlert(
+        context,
+        Services.prompt.MODAL_TYPE_TAB,
+        "Downloads",
+        "Downloads are not supported on this device"
+      )
+      .catch(console.error);
+  }
+}
+
 function internalSave(
   aURL,
   aOriginalURL,
@@ -295,6 +309,10 @@ function internalSave(
   aPrincipal,
   aSaveCompleteCallback
 ) {
+  if (Services.prefs.getBoolPref("strawfox.downloads.disabled", false)) {
+    showDownloadsUnavailable();
+    return;
+  }
   if (aSkipPrompt == undefined) {
     aSkipPrompt = false;
   }
@@ -835,6 +853,10 @@ function uniqueFile(aLocalFile) {
  *        The document from which the download was initiated.
  */
 function DownloadURL(aURL, aFileName, aInitiatingDocument) {
+  if (Services.prefs.getBoolPref("strawfox.downloads.disabled", false)) {
+    showDownloadsUnavailable();
+    return;
+  }
   // For private browsing, try to get document out of the most recent browser
   // window, or provide our own if there's no browser window.
   let isPrivate = aInitiatingDocument.defaultView.docShell.QueryInterface(

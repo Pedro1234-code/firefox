@@ -919,6 +919,11 @@ bool DeviceManagerDx::CreateCompositorDeviceHelper(
   }
 
   if (FAILED(hr) || !device) {
+#if defined(GECKO_W10M)
+    GeckoW10mNote(nsPrintfCString(
+        "gfx: compositor device creation failed hr=0x%08lx video=%d",
+        static_cast<unsigned long>(hr), int(aAttemptVideoSupport)).get());
+#endif
     if (!aAttemptVideoSupport) {
       aD3d11.SetFailed(FeatureStatus::Failed,
                        "Failed to acquire a D3D11 device",

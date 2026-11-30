@@ -13,26 +13,17 @@ namespace wr {
 
 RenderTextureHostWrapper::RenderTextureHostWrapper(
     ExternalImageId aExternalImageId)
-    : mExternalImageId(aExternalImageId) {
+    : mTextureHost(RenderThread::Get()->GetRenderTextureRef(aExternalImageId)) {
   MOZ_COUNT_CTOR_INHERITED(RenderTextureHostWrapper, RenderTextureHost);
-  EnsureTextureHost();
+  MOZ_ASSERT(mTextureHost);
+  if (!mTextureHost) {
+    gfxCriticalNoteOnce << "Failed to get RenderTextureHost for extId:"
+                        << AsUint64(aExternalImageId);
+  }
 }
 
 RenderTextureHostWrapper::~RenderTextureHostWrapper() {
   MOZ_COUNT_DTOR_INHERITED(RenderTextureHostWrapper, RenderTextureHost);
-}
-
-void RenderTextureHostWrapper::EnsureTextureHost() const {
-  if (mTextureHost) {
-    return;
-  }
-
-  mTextureHost = RenderThread::Get()->GetRenderTexture(mExternalImageId);
-  MOZ_ASSERT(mTextureHost);
-  if (!mTextureHost) {
-    gfxCriticalNoteOnce << "Failed to get RenderTextureHost for extId:"
-                        << AsUint64(mExternalImageId);
-  }
 }
 
 wr::WrExternalImage RenderTextureHostWrapper::Lock(uint8_t aChannelIndex,

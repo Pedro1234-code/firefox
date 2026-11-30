@@ -4,6 +4,18 @@
 browser.jar:
 %  content browser %content/browser/ contentaccessible=yes
 
+        content/browser/strawfox-newtab/newtab.html (content/strawfox-newtab/newtab.html)
+        content/browser/strawfox-newtab/newtab.css (content/strawfox-newtab/newtab.css)
+        content/browser/strawfox-newtab/wallpaper.png (content/strawfox-newtab/wallpaper.png)
+        content/browser/strawfox-newtab/poki.com.png (content/strawfox-newtab/poki.com.png)
+        content/browser/strawfox-newtab/itch.io.png (content/strawfox-newtab/itch.io.png)
+        content/browser/strawfox-newtab/xbox.com.png (content/strawfox-newtab/xbox.com.png)
+        content/browser/strawfox-newtab/play.geforcenow.com.png (content/strawfox-newtab/play.geforcenow.com.png)
+        content/browser/strawfox-newtab/nite.games.jpg (content/strawfox-newtab/nite.games.jpg)
+        content/browser/strawfox-newtab/crazygames.com.png (content/strawfox-newtab/crazygames.com.png)
+        content/browser/strawfox-newtab/newgrounds.com.jpg (content/strawfox-newtab/newgrounds.com.jpg)
+        content/browser/strawfox-newtab/chess.com.png (content/strawfox-newtab/chess.com.png)
+
         content/browser/aboutDialog-appUpdater.js     (content/aboutDialog-appUpdater.js)
 *       content/browser/aboutDialog.xhtml                    (content/aboutDialog.xhtml)
         content/browser/aboutDialog.js                (content/aboutDialog.js)

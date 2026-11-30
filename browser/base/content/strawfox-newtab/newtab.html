@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta http-equiv="Content-Security-Policy" content="default-src chrome:; img-src chrome: data: blob:; object-src 'none'; form-action 'none'">
+    <title>New Tab</title>
+    <link rel="stylesheet" href="chrome://browser/content/strawfox-newtab/newtab.css">
+    <link rel="localization" href="browser/newtab/newtab.ftl">
+    <script type="module" src="chrome://browser/content/contentSearchHandoffUI.mjs"></script>
+  </head>
+  <body>
+    <main>
+      <h1>Strawfox</h1>
+      <content-search-handoff-ui nonHandoff="true"></content-search-handoff-ui>
+      <nav aria-label="Games">
+        <a href="https://poki.com/">
+          <img src="chrome://browser/content/strawfox-newtab/poki.com.png" width="36" height="36" alt="">
+          <span>Poki</span>
+        </a>
+        <a href="https://itch.io/">
+          <img src="chrome://browser/content/strawfox-newtab/itch.io.png" width="36" height="36" alt="">
+          <span>itch.io</span>
+        </a>
+        <a href="https://www.xbox.com/play">
+          <img src="chrome://browser/content/strawfox-newtab/xbox.com.png" width="36" height="36" alt="">
+          <span>Xbox Cloud Gaming</span>
+        </a>
+        <a href="https://play.geforcenow.com/">
+          <img src="chrome://browser/content/strawfox-newtab/play.geforcenow.com.png" width="36" height="36" alt="">
+          <span>GeForce NOW</span>
+        </a>
+        <a href="https://nite.games/">
+          <img src="chrome://browser/content/strawfox-newtab/nite.games.jpg" width="36" height="36" alt="">
+          <span>Nite Games</span>
+        </a>
+        <a href="https://www.crazygames.com/">
+          <img src="chrome://browser/content/strawfox-newtab/crazygames.com.png" width="36" height="36" alt="">
+          <span>CrazyGames</span>
+        </a>
+        <a href="https://www.newgrounds.com/games">
+          <img src="chrome://browser/content/strawfox-newtab/newgrounds.com.jpg" width="36" height="36" alt="">
+          <span>Newgrounds</span>
+        </a>
+        <a href="https://www.chess.com/play">
+          <img src="chrome://browser/content/strawfox-newtab/chess.com.png" width="36" height="36" alt="">
+          <span>Chess.com</span>
+        </a>
+      </nav>
+    </main>
+  </body>
+</html>

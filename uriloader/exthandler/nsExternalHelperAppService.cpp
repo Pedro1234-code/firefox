@@ -90,6 +90,8 @@
 
 #include "nsIStringBundle.h"  // XXX needed to localize error msgs
 #include "nsIPrompt.h"
+#include "nsIPromptService.h"
+#include "mozilla/dom/Promise.h"
 
 #include "nsITextToSubURI.h"  // to unescape the filename
 
@@ -771,6 +773,35 @@ NS_IMETHODIMP nsExternalHelperAppService::CreateListener(
     nsIStreamListener** aStreamListener) {
   MOZ_ASSERT(!XRE_IsContentProcess());
   NS_ENSURE_ARG_POINTER(aChannel);
+
+  if (mozilla::Preferences::GetBool("strawfox.downloads.disabled", false)) {
+    *aStreamListener = nullptr;
+    RefPtr<BrowsingContext> context = aContentContext;
+    if (!context) {
+      nsCOMPtr<nsILoadInfo> loadInfo = aChannel->LoadInfo();
+      if (loadInfo) {
+        loadInfo->GetBrowsingContext(getter_AddRefs(context));
+      }
+    }
+    if (context) {
+      NS_DispatchToMainThread(NS_NewRunnableFunction(
+          "Strawfox::ShowDownloadsUnavailable", [context] {
+            if (context->IsDiscarded()) {
+              return;
+            }
+            nsCOMPtr<nsIPromptService> prompts =
+                do_GetService("@mozilla.org/prompter;1");
+            if (prompts) {
+              RefPtr<Promise> result;
+              prompts->AsyncAlert(context, nsIPromptService::MODAL_TYPE_TAB,
+                                  u"Downloads",
+                                  u"Downloads are not supported on this device",
+                                  getter_AddRefs(result));
+            }
+          }));
+    }
+    return NS_ERROR_ABORT;
+  }
 
   nsAutoString fileName;
   nsAutoCString fileExtension;

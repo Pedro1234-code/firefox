@@ -195,12 +195,20 @@ bool Platform::Freeze(FreezableHandle& aHandle) {
 
 Maybe<void*> Platform::Map(const HandleBase& aHandle, uint64_t aOffset,
                            size_t aSize, void* aFixedAddress, bool aReadOnly) {
+  const DWORD access = aReadOnly ? FILE_MAP_READ : FILE_MAP_READ | FILE_MAP_WRITE;
+#ifdef MOZ_UWP
+  if (!aFixedAddress) {
+    if (void* mem = ::MapViewOfFileFromApp(aHandle.mHandle.get(), access, aOffset,
+                                          aSize)) {
+      return Some(mem);
+    }
+    return Nothing();
+  }
+#endif
   DWORD fileOffsetHigh = (aOffset >> 32) & 0xffffffff;
   DWORD fileOffsetLow = aOffset & 0xffffffff;
-  void* mem = ::MapViewOfFileEx(
-      aHandle.mHandle.get(),
-      aReadOnly ? FILE_MAP_READ : FILE_MAP_READ | FILE_MAP_WRITE,
-      fileOffsetHigh, fileOffsetLow, aSize, aFixedAddress);
+  void* mem = ::MapViewOfFileEx(aHandle.mHandle.get(), access, fileOffsetHigh,
+                                fileOffsetLow, aSize, aFixedAddress);
   if (mem) {
     MOZ_ASSERT(!aFixedAddress || mem == aFixedAddress,
                "MapViewOfFileEx returned an expected address");

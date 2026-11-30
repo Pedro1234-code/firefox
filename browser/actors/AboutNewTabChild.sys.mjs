@@ -53,6 +53,12 @@ export class AboutNewTabChild extends RemotePageChild {
     } else if (event.type == "load") {
       this.sendAsyncMessage("Load");
     } else if (event.type == "DOMContentLoaded") {
+      if (
+        AppConstants.MOZ_UWP &&
+        this.contentWindow.document.documentURI.startsWith("about:newtab")
+      ) {
+        return;
+      }
       if (!this.contentWindow.document.body.firstElementChild) {
         return; // about:newtab is a blank page
       }

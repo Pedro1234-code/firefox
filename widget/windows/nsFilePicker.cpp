@@ -523,10 +523,17 @@ nsFilePicker::ShowFolderPicker(const nsString& aInitialDir) {
       return Promise::CreateAndResolve(false, __func__);
     }
 
+    // Host-only picker mode shared with DownloadBroker. Browser settings
+    // still use modeGetFolder to persist the chosen download location.
+    constexpr int32_t kUploadFolderPickerMode = 4;
+    const int32_t pickerMode = IsContentInitiated()
+                                   ? kUploadFolderPickerMode
+                                   : static_cast<int32_t>(modeGetFolder);
     NS_ConvertUTF16toUTF8 title(mTitle);
+    NS_ConvertUTF16toUTF8 buttonLabel(mOkButtonLabel);
     std::array<char, 64 * 1024> path{};
-    if (!gGeckoW10mFilePickerSink(static_cast<int32_t>(modeGetFolder),
-                                  title.get(), "", "", path.data(),
+    if (!gGeckoW10mFilePickerSink(pickerMode, title.get(), buttonLabel.get(),
+                                  "", path.data(),
                                   static_cast<int32_t>(path.size()))) {
       return Promise::CreateAndResolve(false, __func__);
     }

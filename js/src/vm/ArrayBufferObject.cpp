@@ -162,6 +162,7 @@ uint64_t js::WasmReservedBytes() { return wasmReservedBytes; }
 
 #if defined(GECKO_W10M)
 extern "C" void GeckoW10mNote(const char* text);
+extern "C" bool GeckoW10mAllowLargeWasmCommit(uint64_t);
 extern "C" void GeckoW10mAllocationFailure(const char*, uint64_t, uint32_t);
 static Atomic<uint64_t, mozilla::ReleaseAcquire> sWasmCommitted(0);
 static Atomic<uint64_t, mozilla::ReleaseAcquire> sWasmLiveBuffers(0);
@@ -230,6 +231,12 @@ void* js::MapBufferMemory(wasm::AddressType t, wasm::PageSize pageSize,
   }
 
 #ifdef XP_WIN
+#  if defined(GECKO_W10M)
+  if (!GeckoW10mAllowLargeWasmCommit(initialCommittedSize)) {
+    NoteWasmAllocation("app-commit-limit", mappedSize, initialCommittedSize);
+    return nullptr;
+  }
+#  endif
   void* data = VirtualAlloc(nullptr, mappedSize, MEM_RESERVE, PAGE_NOACCESS);
   if (!data) {
 #if defined(GECKO_W10M)
@@ -304,6 +311,12 @@ bool js::CommitBufferMemory(void* dataEnd, size_t delta) {
   MOZ_ASSERT(delta % gc::SystemPageSize() == 0);
 
 #ifdef XP_WIN
+#  if defined(GECKO_W10M)
+  if (!GeckoW10mAllowLargeWasmCommit(delta)) {
+    NoteWasmAllocation("grow-app-commit-limit", 0, delta);
+    return false;
+  }
+#  endif
   if (!VirtualAlloc(dataEnd, delta, MEM_COMMIT, PAGE_READWRITE)) {
 #if defined(GECKO_W10M)
     NoteWasmAllocation("grow-commit-failed", 0, delta, GetLastError());

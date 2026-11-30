@@ -184,6 +184,14 @@ void RendererOGL::SetFramePublishId(FramePublishId aPublishId) {
 
 #if defined(GECKO_W10M)
 bool RendererOGL::HandleIndependentGraphicsFailure(const char* stage) {
+  if (mCompositor->HasSharedDeviceReset()) {
+    const auto reason = mCompositor->IsContextLost(/* aForce */ true);
+    if (reason != gfx::DeviceResetReason::OK) {
+      mThread->HandleDeviceReset(gfx::DeviceResetDetectPlace::WR_BEGIN_FRAME,
+                                 reason);
+      return true;
+    }
+  }
   if (!mIndependentWindowId) return false;
   if (!mIndependentGraphicsFailed) {
     mIndependentGraphicsFailed = true;
@@ -367,6 +375,13 @@ RenderedFrameId RendererOGL::UpdateAndRender(
     MaybeRecordFrame(mLastPipelineInfo);
     frameId = mCompositor->EndFrame(dirtyRects);
 #if defined(GECKO_W10M)
+    if (mCompositor->HasSharedDeviceReset()) {
+      CheckGraphicsResetStatus(gfx::DeviceResetDetectPlace::WR_WAIT_FOR_GPU,
+                               /* aForce */ true);
+    } else if (mCompositor->HasPendingReadback()) {
+      // Even a static page needs another composite to pick up its last copy.
+      wr_schedule_render(mWindowId, RenderReasons::OTHER);
+    }
     if (GeckoW10mFrameNoted(gGeckoW10mFrame)) {
       char note[96];
       SprintfLiteral(note, "frame %u: ended, buffers swapped", gGeckoW10mFrame);
@@ -454,7 +469,10 @@ void RendererOGL::CheckGraphicsResetStatus(gfx::DeviceResetDetectPlace aPlace,
     auto reason = mCompositor->IsContextLost(aForce);
     if (reason != gfx::DeviceResetReason::OK) {
 #if defined(GECKO_W10M)
-      if (HandleIndependentGraphicsFailure("context-reset")) return;
+      if (!mCompositor->HasSharedDeviceReset() &&
+          HandleIndependentGraphicsFailure("context-reset")) {
+        return;
+      }
 #endif
       RenderThread::Get()->HandleDeviceReset(aPlace, reason);
     }

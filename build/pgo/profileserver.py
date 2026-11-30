@@ -165,6 +165,20 @@ if __name__ == "__main__":
                 v = v.format(**interpolation)
             prefs[k] = Preferences.cast(v)
 
+        is_uwp = build.substs.get("MOZ_UWP")
+        if is_uwp:
+            # Keep background browser requests away from the network while
+            # leaving the local benchmark servers reachable.
+            prefs.update({
+                "network.proxy.type": 1,
+                "network.proxy.http": "127.0.0.1",
+                "network.proxy.http_port": 1,
+                "network.proxy.ssl": "127.0.0.1",
+                "network.proxy.ssl_port": 1,
+                "network.proxy.no_proxies_on": "localhost, 127.0.0.1, ::1",
+                "network.dns.disablePrefetch": True,
+            })
+
         profile = FirefoxProfile(
             profile=profilePath,
             preferences=prefs,
@@ -177,6 +191,13 @@ if __name__ == "__main__":
         )
 
         env = os.environ.copy()
+        if is_uwp:
+            # Exercise the same widget backend and process model as the UWP
+            # host, using the packaged launcher to run the local corpus.
+            env["MOZ_HEADLESS"] = "1"
+            env["MOZ_FORCE_DISABLE_E10S"] = "1"
+            # Official builds only honor this override in local test runs.
+            env["MOZ_DISABLE_NONLOCAL_CONNECTIONS"] = "1"
         env["MOZ_CRASHREPORTER_NO_REPORT"] = "1"
         env["MOZ_CRASHREPORTER_SHUTDOWN"] = "1"
         env["XPCOM_DEBUG_BREAK"] = "warn"

@@ -51,6 +51,9 @@ XPCOMUtils.defineLazyPreferenceGetter(
 const PREF_ABOUT_HOME_CACHE_TESTING =
   "browser.startup.homepage.abouthome_cache.testing";
 
+const STRAWFOX_NEWTAB_URL =
+  "chrome://browser/content/strawfox-newtab/newtab.html";
+
 const CACHE_WORKER_URL = "resource://newtab/lib/cache.worker.js";
 
 const IS_PRIVILEGED_PROCESS =
@@ -538,6 +541,19 @@ export class AboutNewTabRedirectorParent extends BaseAboutNewTabRedirector {
   }
 
   newChannel(uri, loadInfo) {
+    if (
+      AppConstants.MOZ_UWP &&
+      lazy.BUILTIN_NEWTAB_ENABLED &&
+      uri.spec.startsWith("about:newtab")
+    ) {
+      const channel = Services.io.newChannelFromURIWithLoadInfo(
+        Services.io.newURI(STRAWFOX_NEWTAB_URL),
+        loadInfo
+      );
+      channel.originalURI = uri;
+      return channel;
+    }
+
     let chromeURI = this.getChromeURI(uri);
 
     if (
@@ -591,6 +607,19 @@ export class AboutNewTabRedirectorChild extends BaseAboutNewTabRedirector {
         "newChannel can only be called from the privilegedabout content process.",
         Cr.NS_ERROR_UNEXPECTED
       );
+    }
+
+    if (
+      AppConstants.MOZ_UWP &&
+      lazy.BUILTIN_NEWTAB_ENABLED &&
+      uri.spec.startsWith("about:newtab")
+    ) {
+      const channel = Services.io.newChannelFromURIWithLoadInfo(
+        Services.io.newURI(STRAWFOX_NEWTAB_URL),
+        loadInfo
+      );
+      channel.originalURI = uri;
+      return channel;
     }
 
     let pageURI;

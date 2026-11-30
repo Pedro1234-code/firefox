@@ -171,6 +171,13 @@ export var AppConstants = Object.freeze({
   MOZ_MACBUNDLE_ID: "@MOZ_MACBUNDLE_ID@",
   MOZ_MACBUNDLE_NAME: "@MOZ_MACBUNDLE_NAME@",
   MOZ_UPDATE_CHANNEL: "@MOZ_UPDATE_CHANNEL@",
+  MOZ_UWP:
+#ifdef MOZ_UWP
+    true,
+#else
+    false,
+#endif
+
   MOZ_WIDGET_TOOLKIT: "@MOZ_WIDGET_TOOLKIT@",
 
   DEBUG_JS_MODULES: "@DEBUG_JS_MODULES@",

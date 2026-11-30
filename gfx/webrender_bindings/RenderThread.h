@@ -259,6 +259,11 @@ class RenderThread final {
   RenderTextureHost* GetRenderTexture(
       const wr::ExternalImageId& aExternalImageId);
 
+  /// Takes ownership of a reference while the registry is locked.
+  /// Can be called from any thread.
+  RefPtr<RenderTextureHost> GetRenderTextureRef(
+      const wr::ExternalImageId& aExternalImageId);
+
   /// Can only be called from the render thread.
   std::tuple<RenderTextureHost*, RefPtr<RenderTextureHostUsageInfo>>
   GetRenderTextureAndUsageInfo(const wr::ExternalImageId& aExternalImageId);

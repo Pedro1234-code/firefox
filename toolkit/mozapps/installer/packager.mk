@@ -135,8 +135,10 @@ make-package-internal: prepare-package make-sourcestamp-file
 make-package: FORCE
 	$(MAKE) make-package-internal
 ifeq (WINNT,$(OS_ARCH))
+ifdef MAKENSISU
 ifeq ($(MOZ_PKG_FORMAT),ZIP)
 	$(MAKE) -C windows ZIP_IN='$(ABS_DIST)/$(PACKAGE)' installer
+endif
 endif
 endif
 ifdef MOZ_AUTOMATION

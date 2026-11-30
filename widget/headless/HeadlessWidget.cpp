@@ -8,6 +8,7 @@
 #if defined(GECKO_W10M)
 #  include "mozilla/Atomics.h"
 #  include "mozilla/PointerLockManager.h"
+#  include "mozilla/PresShell.h"
 #  include "mozilla/Sprintf.h"
 extern "C" void GeckoW10mNote(const char* text);
 extern "C" void gecko_w10m_window_destroyed(uint64_t aId);
@@ -575,6 +576,22 @@ LayoutDeviceIntPoint HeadlessWidget::WidgetToScreenOffset() {
   }
   return GetTopLevelWidget()->GetBounds().TopLeft();
 }
+
+#if defined(GECKO_W10M)
+void HeadlessWidget::NotifyCompositorSessionLost(
+    layers::CompositorSession* aSession) {
+  nsIWidget::NotifyCompositorSessionLost(aSession);
+  if (Destroyed() || !IsVisible()) return;
+
+  // No native HWND is available to receive the repaint after a device reset.
+  // Schedule a new display list even if the page and pointer stay idle.
+  if (auto* listener = GetPaintListener()) {
+    if (auto* presShell = listener->GetPresShell()) {
+      presShell->SchedulePaint();
+    }
+  }
+}
+#endif
 
 WindowRenderer* HeadlessWidget::GetWindowRenderer() {
   return nsIWidget::GetWindowRenderer();

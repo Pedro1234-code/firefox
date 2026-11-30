@@ -51,6 +51,10 @@ class RenderCompositorEGL : public RenderCompositor {
   // even once hardware decoding was enabled and texture sharing worked.
   bool UseANGLE() const override { return true; }
   gfx::DeviceResetReason IsContextLost(bool aForce) override;
+  bool HasSharedDeviceReset() const override;
+  bool HasPendingReadback() const override {
+    return !mPrivateSyncFailed && mReadbackFence;
+  }
   RenderedFrameId GetLastCompletedFrameId() override;
   RenderedFrameId UpdateFrameId() override;
 #else
@@ -86,8 +90,11 @@ class RenderCompositorEGL : public RenderCompositor {
   bool mReadbackSurface = false;
   gfx::IntSize mReadbackSize;
   nsTArray<uint8_t> mReadbackPixels;
-  uint32_t mSlowReadbackNotes = 0;
-  bool PublishReadback();
+  bool mReadbackDirty = false;
+  GLuint mReadbackBuffer = 0;
+  GLsync mReadbackFence = nullptr;
+  bool QueueReadback();
+  bool PollReadback();
   bool EnsureReadbackTarget();
   void DestroyReadbackTarget();
   GLuint mReadbackFramebuffer = 0;

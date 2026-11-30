@@ -131,6 +131,9 @@ class HeadlessWidget final : public nsIWidget {
   InputContext GetInputContext() override { return mInputContext; }
 
   WindowRenderer* GetWindowRenderer() override;
+#if defined(GECKO_W10M)
+  void NotifyCompositorSessionLost(layers::CompositorSession* aSession) override;
+#endif
 
   void SetCompositorWidgetDelegate(CompositorWidgetDelegate* delegate) override;
 

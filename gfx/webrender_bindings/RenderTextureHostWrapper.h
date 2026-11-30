@@ -81,11 +81,9 @@ class RenderTextureHostWrapper final : public RenderTextureHostSWGL {
  private:
   ~RenderTextureHostWrapper() override;
 
-  void EnsureTextureHost() const;
   RenderTextureHostSWGL* EnsureRenderTextureHostSWGL() const;
 
-  ExternalImageId mExternalImageId;
-  mutable RefPtr<RenderTextureHost> mTextureHost;
+  const RefPtr<RenderTextureHost> mTextureHost;
 };
 
 }  // namespace wr

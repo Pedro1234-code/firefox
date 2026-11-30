@@ -55,19 +55,7 @@ struct ProcessSample {
   DWORD processError = 0, appError = 0;
 };
 
-ProcessSample ReadProcess() {
-  ProcessSample sample;
-  PROCESS_MEMORY_COUNTERS_EX memory{};
-  memory.cb = sizeof(memory);
-  if (::GetProcessMemoryInfo(
-          ::GetCurrentProcess(),
-          reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&memory),
-          sizeof(memory))) {
-    sample.commit = memory.PrivateUsage;
-    sample.resident = memory.WorkingSetSize;
-  } else {
-    sample.processError = ::GetLastError();
-  }
+DWORD ReadAppMemory(APP_MEMORY_INFORMATION& aInfo) {
   using QueryFn =
       BOOL(WINAPI*)(HANDLE, PROCESS_INFORMATION_CLASS, LPVOID, DWORD);
   static QueryFn query = [] {
@@ -83,14 +71,33 @@ ProcessSample ReadProcess() {
     }
     return fn;
   }();
+  if (!query) {
+    return ERROR_PROC_NOT_FOUND;
+  }
+  return query(::GetCurrentProcess(), ProcessAppMemoryInfo, &aInfo, sizeof(aInfo))
+             ? ERROR_SUCCESS
+             : ::GetLastError();
+}
+
+ProcessSample ReadProcess() {
+  ProcessSample sample;
+  PROCESS_MEMORY_COUNTERS_EX memory{};
+  memory.cb = sizeof(memory);
+  if (::GetProcessMemoryInfo(
+          ::GetCurrentProcess(),
+          reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&memory),
+          sizeof(memory))) {
+    sample.commit = memory.PrivateUsage;
+    sample.resident = memory.WorkingSetSize;
+  } else {
+    sample.processError = ::GetLastError();
+  }
   APP_MEMORY_INFORMATION app{};
-  if (query &&
-      query(::GetCurrentProcess(), ProcessAppMemoryInfo, &app, sizeof(app))) {
+  sample.appError = ReadAppMemory(app);
+  if (!sample.appError) {
     sample.available = app.AvailableCommit;
     sample.appTotal = app.TotalCommitUsage;
     sample.limit = app.TotalCommitUsage + app.AvailableCommit;
-  } else {
-    sample.appError = query ? ::GetLastError() : ERROR_PROC_NOT_FOUND;
   }
   GeckoW10mGetSegmentedBufferBytes(&sample.ownedStreams,
                                    &sample.pendingStreams);
@@ -328,6 +335,17 @@ void Sample(bool checkpoint) {
 
 void Tick(nsITimer*, void*) { Sample(false); }
 }  // namespace
+
+extern "C" bool GeckoW10mAllowLargeWasmCommit(uint64_t aBytes) {
+  if (aBytes < 64 * MiB) {
+    return true;
+  }
+  constexpr uint64_t kBrowserHeadroom = 256 * MiB;
+  APP_MEMORY_INFORMATION app{};
+  return ReadAppMemory(app) != ERROR_SUCCESS ||
+         (app.AvailableCommit >= kBrowserHeadroom &&
+          aBytes <= app.AvailableCommit - kBrowserHeadroom);
+}
 
 extern "C" void GeckoW10mAllocationFailure(const char* stage,
     uint64_t requested, uint32_t error) {

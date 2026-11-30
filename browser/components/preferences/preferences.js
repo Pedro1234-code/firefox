@@ -542,6 +542,15 @@ function register_module(categoryName, categoryObject) {
 document.addEventListener("DOMContentLoaded", init_all, { once: true });
 
 function init_all() {
+  const downloadsDisabled = Services.prefs.getBoolPref(
+    "strawfox.downloads.disabled",
+    false
+  );
+  if (downloadsDisabled) {
+    document.getElementById("category-downloads").remove();
+    document.querySelector('setting-group[groupid="downloads"]')?.remove();
+  }
+
   Preferences.forceEnableInstantApply();
 
   // Asks Preferences to queue an update of the attribute values of
@@ -592,6 +601,9 @@ function init_all() {
   }
   register_module("paneSearchResults", gSearchResultsPane);
   for (let [id, config] of Object.entries(CONFIG_PANES)) {
+    if (id === "downloads" && downloadsDisabled) {
+      continue;
+    }
     if (!redesignEnabled && config.replaces) {
       continue;
     }

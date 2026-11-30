@@ -113,6 +113,10 @@ class RenderCompositor {
   layers::SyncObjectHost* GetSyncObject() const { return mSyncObject.get(); }
 
   virtual gfx::DeviceResetReason IsContextLost(bool aForce);
+#if defined(GECKO_W10M)
+  virtual bool HasSharedDeviceReset() const { return false; }
+  virtual bool HasPendingReadback() const { return false; }
+#endif
 
   virtual bool SupportAsyncScreenshot() { return true; }
 
