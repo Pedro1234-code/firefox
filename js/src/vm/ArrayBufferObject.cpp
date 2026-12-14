@@ -163,6 +163,8 @@ uint64_t js::WasmReservedBytes() { return wasmReservedBytes; }
 #if defined(GECKO_W10M)
 extern "C" void GeckoW10mNote(const char* text);
 extern "C" bool GeckoW10mAllowLargeWasmCommit(uint64_t);
+extern "C" bool GeckoW10mShouldCollectBeforeWasm(uint64_t, uint64_t);
+extern "C" void GeckoW10mTrackWasmWindow(JSContext*);
 extern "C" void GeckoW10mAllocationFailure(const char*, uint64_t, uint32_t);
 static Atomic<uint64_t, mozilla::ReleaseAcquire> sWasmCommitted(0);
 static Atomic<uint64_t, mozilla::ReleaseAcquire> sWasmLiveBuffers(0);
@@ -1808,6 +1810,25 @@ static ArrayBufferObjectMaybeShared* CreateSpecificWasmBuffer(
   }
 #endif
 
+#if defined(GECKO_W10M)
+  // A reload can create a new linear memory while the old document still
+  // awaits cycle collection. Reclaim it before committing the replacement.
+  const uint64_t initialBytes = initialPages.byteLength();
+  if (OnLargeAllocationFailure &&
+      GeckoW10mShouldCollectBeforeWasm(initialBytes, sWasmCommitted)) {
+    const uint64_t before = sWasmCommitted;
+    OnLargeAllocationFailure();
+    const uint64_t after = sWasmCommitted;
+    char line[160];
+    SprintfLiteral(line,
+                   "wasm-memory: pre-commit collection request=%llu before=%llu after=%llu",
+                   static_cast<unsigned long long>(initialBytes),
+                   static_cast<unsigned long long>(before),
+                   static_cast<unsigned long long>(after));
+    GeckoW10mNote(line);
+  }
+#endif
+
   RawbufT* buffer = RawbufT::AllocateWasm(
       memory.limits.addressType, memory.pageSize(), initialPages,
       clampedMaxPages, sourceMaxPages, mappedSize);
@@ -1877,6 +1898,12 @@ static ArrayBufferObjectMaybeShared* CreateSpecificWasmBuffer(
   if (!object) {
     return nullptr;
   }
+
+#if defined(GECKO_W10M)
+  if (initialBytes >= 512ULL * 1024 * 1024) {
+    GeckoW10mTrackWasmWindow(cx);
+  }
+#endif
 
   // See MaximumLiveMappedBuffers comment above.
   if (wasmReservedBytes > WasmReservedBytesStartSyncFullGC) {

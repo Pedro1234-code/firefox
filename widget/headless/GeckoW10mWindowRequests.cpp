@@ -82,7 +82,12 @@ class ManagedCommandObserver final : public nsIObserver {
       return NS_OK;
     }
     int32_t command = nsDependentString(data).ToInteger(&rv);
-    if (NS_FAILED(rv) || command < 1 || (command > 4 && (command < 100 || command > 107))) return NS_OK;
+    if (NS_FAILED(rv) ||
+        !((command >= 1 && command <= 4) ||
+          (command >= 100 && command <= 107) ||
+          (command >= 200 && command <= 203))) {
+      return NS_OK;
+    }
     mozilla::StaticMutexAutoLock lock(sRequestsLock);
     auto found = sRequests.find(uint64_t(id));
     if (found != sRequests.end() && found->second.state == Ready &&
@@ -428,6 +433,21 @@ extern "C" __declspec(dllexport) int32_t gecko_w10m_window_open_url(uint64_t id,
           mozilla::StaticMutexAutoLock lock(sRequestsLock);
           auto found = sRequests.find(id);
           if (found == sRequests.end() || found->second.state != Ready || found->second.cancelled) return;
+        }
+        constexpr auto wineCommand = "desktopmode-wine:"_ns;
+        if (StringBeginsWith(url, wineCommand)) {
+          const nsCString path(Substring(url, wineCommand.Length()));
+          if (path.IsEmpty()) return;
+          nsCOMPtr<nsISupportsString> subject =
+              do_CreateInstance("@mozilla.org/supports-string;1");
+          nsCOMPtr<nsIObserverService> observers =
+              mozilla::services::GetObserverService();
+          if (!subject || !observers) return;
+          subject->SetData(NS_ConvertUTF8toUTF16(
+              nsPrintfCString("%llu", static_cast<unsigned long long>(id))));
+          observers->NotifyObservers(subject, "gecko-w10m-managed-wine-launch",
+                                     NS_ConvertUTF8toUTF16(path).get());
+          return;
         }
         if (StringBeginsWith(url, "desktopmode-context:"_ns)) {
           const nsCString action(Substring(url, 20));

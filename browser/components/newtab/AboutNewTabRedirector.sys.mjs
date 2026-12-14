@@ -428,6 +428,10 @@ class BaseAboutNewTabRedirector {
    * the newtab page has no effect on the result of this function.
    */
   get defaultURL() {
+    if (AppConstants.MOZ_UWP) {
+      return STRAWFOX_NEWTAB_URL;
+    }
+
     if (this.remoteRendererEnabled) {
       return "resource://newtab/data/content/remote-renderer-host.html";
     }
@@ -463,7 +467,11 @@ class BaseAboutNewTabRedirector {
   }
 
   getChromeURI() {
-    return Services.io.newURI("chrome://browser/content/blanktab.html");
+    return Services.io.newURI(
+      AppConstants.MOZ_UWP
+        ? STRAWFOX_NEWTAB_URL
+        : "chrome://browser/content/blanktab.html"
+    );
   }
 
   QueryInterface = ChromeUtils.generateQI(["nsIAboutModule"]);
@@ -541,13 +549,9 @@ export class AboutNewTabRedirectorParent extends BaseAboutNewTabRedirector {
   }
 
   newChannel(uri, loadInfo) {
-    if (
-      AppConstants.MOZ_UWP &&
-      lazy.BUILTIN_NEWTAB_ENABLED &&
-      uri.spec.startsWith("about:newtab")
-    ) {
+    if (AppConstants.MOZ_UWP) {
       const channel = Services.io.newChannelFromURIWithLoadInfo(
-        Services.io.newURI(STRAWFOX_NEWTAB_URL),
+        this.getChromeURI(uri),
         loadInfo
       );
       channel.originalURI = uri;
@@ -609,13 +613,9 @@ export class AboutNewTabRedirectorChild extends BaseAboutNewTabRedirector {
       );
     }
 
-    if (
-      AppConstants.MOZ_UWP &&
-      lazy.BUILTIN_NEWTAB_ENABLED &&
-      uri.spec.startsWith("about:newtab")
-    ) {
+    if (AppConstants.MOZ_UWP) {
       const channel = Services.io.newChannelFromURIWithLoadInfo(
-        Services.io.newURI(STRAWFOX_NEWTAB_URL),
+        this.getChromeURI(uri),
         loadInfo
       );
       channel.originalURI = uri;

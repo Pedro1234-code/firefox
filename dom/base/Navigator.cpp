@@ -77,6 +77,9 @@
 #include "nsIPermissionManager.h"
 #include "nsMimeTypes.h"
 #include "nsNetUtil.h"
+#if defined(GECKO_W10M)
+#  include "../../netwerk/protocol/http/StrawfoxUserAgent.h"
+#endif
 #include "nsRFPService.h"
 #include "nsStringStream.h"
 #ifdef ENABLE_WEBDRIVER
@@ -2139,6 +2142,12 @@ nsresult Navigator::GetUserAgent(nsPIDOMWindowInner* aWindow,
   // We will skip the override and pass to httpHandler to get spoofed userAgent
   // when 'privacy.resistFingerprinting' is true.
   if (!shouldResistFingerprinting) {
+#if defined(GECKO_W10M)
+    if (aCallerDoc && mozilla::net::UseNfsu2UserAgent(aCallerDoc->GetDocumentURI())) {
+      aUserAgent.AssignASCII(mozilla::net::kNfsu2UserAgent);
+      return NS_OK;
+    }
+#endif
     nsAutoString override;
     nsresult rv =
         mozilla::Preferences::GetString("general.useragent.override", override);

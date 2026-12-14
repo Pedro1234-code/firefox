@@ -87,7 +87,13 @@ namespace x86_shared {
 class AssemblerBufferAllocPolicy : private SystemAllocPolicy {
  public:
   using SystemAllocPolicy::checkSimulatedOOM;
+#if defined(GECKO_W10M) && defined(JS_CODEGEN_X64) && defined(XP_WIN)
+  bool wasmScratch = false;
+  bool wasmHeapFallback = false;
+  void free_(unsigned char* ptr, size_t capacity);
+#else
   using SystemAllocPolicy::free_;
+#endif
   using SystemAllocPolicy::reportAllocOverflow;
 
   template <typename T>
@@ -95,6 +101,12 @@ class AssemblerBufferAllocPolicy : private SystemAllocPolicy {
     static_assert(
         sizeof(T) == 1,
         "AssemblerBufferAllocPolicy should only be used with byte vectors");
+#if defined(GECKO_W10M) && defined(JS_CODEGEN_X64) && defined(XP_WIN)
+    // A mapped buffer can only grow in place via growWasmScratch.
+    if (wasmScratch) {
+      return nullptr;
+    }
+#endif
     MOZ_ASSERT(oldSize <= MaxCodeBytesPerProcess);
     if (MOZ_UNLIKELY(newSize > MaxCodeBytesPerProcess)) {
       return nullptr;
@@ -114,6 +126,26 @@ class AssemblerBufferAllocPolicy : private SystemAllocPolicy {
 };
 
 class AssemblerBuffer {
+#if defined(GECKO_W10M) && defined(JS_CODEGEN_X64) && defined(XP_WIN)
+  bool growWasmScratch(size_t required);
+  void noteWasmScratchFailure() const;
+#endif
+
+  MOZ_ALWAYS_INLINE bool prepareAppend(size_t count) {
+#if defined(GECKO_W10M) && defined(JS_CODEGEN_X64) && defined(XP_WIN)
+    if (MOZ_UNLIKELY(count > m_buffer.capacity() - m_buffer.length())) {
+      const auto& policy = m_buffer.allocPolicy();
+      if (policy.wasmScratch || policy.wasmHeapFallback) {
+        if (count > MaxCodeBytesPerProcess - m_buffer.length()) {
+          return false;
+        }
+        return growWasmScratch(m_buffer.length() + count);
+      }
+    }
+#endif
+    return true;
+  }
+
   template <size_t size, typename T>
   MOZ_ALWAYS_INLINE void sizedAppendUnchecked(T value) {
     m_buffer.infallibleAppend(reinterpret_cast<unsigned char*>(&value), size);
@@ -122,6 +154,7 @@ class AssemblerBuffer {
   template <size_t size, typename T>
   MOZ_ALWAYS_INLINE void sizedAppend(T value) {
     if (MOZ_UNLIKELY(
+            !prepareAppend(size) ||
             !m_buffer.append(reinterpret_cast<unsigned char*>(&value), size))) {
       oomDetected();
     }
@@ -134,7 +167,8 @@ class AssemblerBuffer {
     // This should only be called with small |space| values to ensure
     // we don't overflow below.
     MOZ_ASSERT(space <= 16);
-    if (MOZ_UNLIKELY(!m_buffer.reserve(m_buffer.length() + space))) {
+    if (MOZ_UNLIKELY(!prepareAppend(space) ||
+                     !m_buffer.reserve(m_buffer.length() + space))) {
       oomDetected();
     }
   }
@@ -162,7 +196,7 @@ class AssemblerBuffer {
   MOZ_ALWAYS_INLINE void putInt64(int64_t value) { sizedAppend<8>(value); }
 
   [[nodiscard]] bool append(const unsigned char* values, size_t size) {
-    if (MOZ_UNLIKELY(!m_buffer.append(values, size))) {
+    if (MOZ_UNLIKELY(!prepareAppend(size) || !m_buffer.append(values, size))) {
       oomDetected();
       return false;
     }
@@ -173,7 +207,15 @@ class AssemblerBuffer {
 
   bool oom() const { return m_oom; }
 
-  bool reserve(size_t size) { return !m_oom && m_buffer.reserve(size); }
+#if defined(GECKO_W10M) && defined(JS_CODEGEN_X64) && defined(XP_WIN)
+  bool initWasmScratch();
+#endif
+  bool reserve(size_t size) {
+    return !m_oom &&
+           (size <= m_buffer.capacity() ||
+            prepareAppend(size - m_buffer.length())) &&
+           m_buffer.reserve(size);
+  }
 
   bool swap(Vector<uint8_t, 0, SystemAllocPolicy>& bytes);
 
@@ -200,6 +242,12 @@ class AssemblerBuffer {
    * See also the |buffer| method.
    */
   void oomDetected() {
+#if defined(GECKO_W10M) && defined(JS_CODEGEN_X64) && defined(XP_WIN)
+    if (!m_oom && (m_buffer.allocPolicy().wasmScratch ||
+                   m_buffer.allocPolicy().wasmHeapFallback)) {
+      noteWasmScratchFailure();
+    }
+#endif
     m_oom = true;
     m_buffer.clear();
 #ifdef DEBUG

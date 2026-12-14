@@ -8,6 +8,10 @@
 #include <deque>
 #include <unordered_map>
 
+#if defined(GECKO_W10M)
+#  include "mozilla/TimeStamp.h"
+#endif
+
 #include "CompositableHost.h"               // for CompositableHost
 #include "mozilla/layers/ImageComposite.h"  // for ImageComposite
 #include "mozilla/webrender/RenderTextureHost.h"
@@ -86,6 +90,23 @@ class WebRenderImageHost : public CompositableHost, public ImageComposite {
   CompositableTextureHostRef mCurrentTextureHost;
 
   std::deque<CompositableTextureHostRef> mPendingRemoteTextureWrappers;
+#if defined(GECKO_W10M)
+  struct TexturePacing {
+    uint64_t owner = 0;
+    TimeStamp start;
+    TimeStamp lastPublished;
+    TimeStamp lastPicked;
+    uint32_t picked = 0;
+    uint32_t replaced = 0;
+    uint32_t latePublication = 0;
+    uint32_t publicationGaps = 0;
+    uint32_t pickGaps = 0;
+    uint32_t latePicks = 0;
+    double maxWaitMs = 0;
+    double maxAgeMs = 0;
+    double maxGapMs = 0;
+  } mTexturePacing;
+#endif
   bool mWaitingReadyCallback = false;
   bool mWaitForRemoteTextureOwner = true;
 

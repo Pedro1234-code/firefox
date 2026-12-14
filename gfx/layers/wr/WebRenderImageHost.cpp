@@ -6,6 +6,12 @@
 
 #include <utility>
 
+#if defined(GECKO_W10M)
+#  include <algorithm>
+#  include "mozilla/Sprintf.h"
+extern "C" void GeckoW10mNote(const char* text);
+#endif
+
 #include "mozilla/ProfilerMarkers.h"
 #include "mozilla/ScopeExit.h"
 #include "mozilla/StaticPrefs_gfx.h"
@@ -151,6 +157,11 @@ void WebRenderImageHost::PushPendingRemoteTexture(
       RemoteTextureMap::Get()->GetOrCreateRemoteTextureHostWrapper(
           aTextureId, aOwnerId, aForPid, aSize, aFlags);
   MOZ_ASSERT(texture);
+#if defined(GECKO_W10M)
+  if (auto* wrapper = texture->AsRemoteTextureHostWrapper()) {
+    wrapper->mImageBridgeArrival = TimeStamp::Now();
+  }
+#endif
   mPendingRemoteTextureWrappers.push_back(
       CompositableTextureHostRef(texture.get()));
 }
@@ -214,6 +225,12 @@ void WebRenderImageHost::UseRemoteTexture(bool aCalledInCallback) {
         break;
       }
       RemoteTextureMap::Get()->GetRemoteTexture(wrapper);
+#if defined(GECKO_W10M)
+      if (texture &&
+          !texture->AsRemoteTextureHostWrapper()->mWebGPUPublished.IsNull()) {
+        ++mTexturePacing.replaced;
+      }
+#endif
       texture = mPendingRemoteTextureWrappers.front();
       mPendingRemoteTextureWrappers.pop_front();
     }
@@ -239,6 +256,14 @@ void WebRenderImageHost::UseRemoteTexture(bool aCalledInCallback) {
     return;
   }
 
+#if defined(GECKO_W10M)
+  if (mCurrentTextureHost && mCurrentTextureHost.get() != texture.get()) {
+    auto* old = mCurrentTextureHost->AsRemoteTextureHostWrapper();
+    if (old && !old->mWebGPUPublished.IsNull() && !old->mSampledByCompositor) {
+      ++mTexturePacing.replaced;
+    }
+  }
+#endif
   SetCurrentTextureHost(texture);
 
   if (GetAsyncRef()) {
@@ -253,6 +278,9 @@ void WebRenderImageHost::UseRemoteTexture(bool aCalledInCallback) {
 }
 
 void WebRenderImageHost::CleanupResources() {
+#if defined(GECKO_W10M)
+  mTexturePacing = {};
+#endif
   ImageComposite::ClearImages();
   SetCurrentTextureHost(nullptr);
 }
@@ -315,6 +343,55 @@ TextureHost* WebRenderImageHost::GetAsTextureHostForComposite(
 
   if (mCurrentTextureHost &&
       mCurrentTextureHost->AsRemoteTextureHostWrapper()) {
+#if defined(GECKO_W10M)
+    auto* wrapper = mCurrentTextureHost->AsRemoteTextureHostWrapper();
+    const auto published = wrapper->mWebGPUPublished;
+    if (!published.IsNull() && !wrapper->mSampledByCompositor) {
+      wrapper->mSampledByCompositor = true;
+      const auto now = TimeStamp::Now();
+      auto& p = mTexturePacing;
+      if (p.owner != wrapper->mOwnerId.mId) p = {};
+      p.owner = wrapper->mOwnerId.mId;
+      if (p.start.IsNull()) p.start = now;
+      ++p.picked;
+      if (!wrapper->mImageBridgeArrival.IsNull() &&
+          published > wrapper->mImageBridgeArrival) {
+        ++p.latePublication;
+        p.maxWaitMs = std::max(
+            p.maxWaitMs, (published - wrapper->mImageBridgeArrival).ToMilliseconds());
+      }
+      p.maxAgeMs = std::max(p.maxAgeMs, (now - published).ToMilliseconds());
+      if (!p.lastPicked.IsNull()) {
+        const double sourceMs = (published - p.lastPublished).ToMilliseconds();
+        const double gapMs = (now - p.lastPicked).ToMilliseconds();
+        if (sourceMs >= 42) ++p.publicationGaps;
+        if (gapMs >= 42) {
+          ++p.pickGaps;
+          if (sourceMs < 42) ++p.latePicks;
+        }
+        p.maxGapMs = std::max(p.maxGapMs, gapMs);
+      }
+      if ((now - p.start).ToSeconds() >= 10) {
+        if (p.picked >= 100) {
+          char line[320];
+          SprintfLiteral(line,
+              "pacing: webgpu shared owner=%llu picked=%u replaced=%u "
+              "descriptor_first=%u max_wait_ms=%.2f max_age_ms=%.2f "
+              "source_ge42=%u pick_ge42=%u pick_only_ge42=%u max_gap_ms=%.2f",
+              static_cast<unsigned long long>(wrapper->mOwnerId.mId),
+              p.picked, p.replaced, p.latePublication,
+              p.maxWaitMs, p.maxAgeMs, p.publicationGaps, p.pickGaps,
+              p.latePicks, p.maxGapMs);
+          GeckoW10mNote(line);
+        }
+        p = {};
+        p.owner = wrapper->mOwnerId.mId;
+        p.start = now;
+      }
+      p.lastPublished = published;
+      p.lastPicked = now;
+    }
+#endif
     return mCurrentTextureHost;
   }
 

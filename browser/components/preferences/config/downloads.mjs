@@ -277,6 +277,13 @@ let DownloadsHelpers = new (class DownloadsHelpers {
   }
 
   getFolderDetails() {
+    if (AppConstants.MOZ_UWP) {
+      // The UWP host supplies a FolderPicker-authorized path. Desktop and
+      // system Downloads can be unavailable in the app container.
+      this.folderPath = Preferences.get("browser.download.dir").value?.path ?? "";
+      this.displayName = this.folderPath ? `\u2066${this.folderPath}\u2069` : "";
+      return;
+    }
     let folderIndex = Preferences.get("browser.download.folderList").value;
     let { folderDisplayName, file } =
       this._getSystemDownloadFolderDetails(folderIndex);
@@ -289,7 +296,7 @@ let DownloadsHelpers = new (class DownloadsHelpers {
     this.folder = folder;
 
     let folderListPref = Preferences.get("browser.download.folderList");
-    folderListPref.value = this._folderToIndex(this.folder);
+    folderListPref.value = AppConstants.MOZ_UWP ? 2 : this._folderToIndex(this.folder);
   }
 })();
 
@@ -324,6 +331,10 @@ Preferences.addSetting({
     };
   },
   setup(emitChange) {
+    if (AppConstants.MOZ_UWP) {
+      emitChange();
+      return;
+    }
     DownloadsHelpers.setupDownloadsHelpersFields().then(emitChange);
   },
   disabled: ({ browserDownloadFolderList }) => {

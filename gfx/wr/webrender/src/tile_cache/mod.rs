@@ -2505,8 +2505,10 @@ impl TileCacheInstance {
 
                         // GeckoW10m: why a video could not be drawn over the
                         // page as an overlay, for the composite stats.
-                        if let (CompositorSurfaceKind::Overlay, Err(failure)) = (kind, &promotion_result) {
-                            crate::renderer::gecko_w10m_note_overlay_refusal(&format!("{}", failure));
+                        if crate::device::gecko_w10m_trace_enabled() {
+                            if let (CompositorSurfaceKind::Overlay, Err(failure)) = (kind, &promotion_result) {
+                                crate::renderer::gecko_w10m_note_overlay_refusal(&format!("{}", failure));
+                            }
                         }
 
                         // We couldn't promote, but did we give up because the slice is marked

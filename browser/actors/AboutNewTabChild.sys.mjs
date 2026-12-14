@@ -38,6 +38,11 @@ let gNextPortID = 0;
 
 export class AboutNewTabChild extends RemotePageChild {
   async handleEvent(event) {
+    // Both UWP pages own their markup and do not use Activity Stream.
+    if (AppConstants.MOZ_UWP) {
+      return;
+    }
+
     if (event.type == "DOMDocElementInserted") {
       let portID = Services.appinfo.processID + ":" + ++gNextPortID;
 
@@ -53,12 +58,6 @@ export class AboutNewTabChild extends RemotePageChild {
     } else if (event.type == "load") {
       this.sendAsyncMessage("Load");
     } else if (event.type == "DOMContentLoaded") {
-      if (
-        AppConstants.MOZ_UWP &&
-        this.contentWindow.document.documentURI.startsWith("about:newtab")
-      ) {
-        return;
-      }
       if (!this.contentWindow.document.body.firstElementChild) {
         return; // about:newtab is a blank page
       }

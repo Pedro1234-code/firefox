@@ -53,6 +53,9 @@ class BaseAssembler : public GenericAssembler {
   unsigned char* data() { return m_formatter.data(); }
   bool oom() const { return m_formatter.oom(); }
   bool reserve(size_t size) { return m_formatter.reserve(size); }
+#if defined(GECKO_W10M) && defined(JS_CODEGEN_X64) && defined(XP_WIN)
+  bool initWasmScratch() { return m_formatter.initWasmScratch(); }
+#endif
   bool swapBuffer(wasm::Bytes& other) { return m_formatter.swapBuffer(other); }
 
   void nop() {
@@ -6489,6 +6492,9 @@ class BaseAssembler : public GenericAssembler {
     unsigned char* data() { return m_buffer.data(); }
     bool oom() const { return m_buffer.oom(); }
     bool reserve(size_t size) { return m_buffer.reserve(size); }
+#if defined(GECKO_W10M) && defined(JS_CODEGEN_X64) && defined(XP_WIN)
+    bool initWasmScratch() { return m_buffer.initWasmScratch(); }
+#endif
     bool swapBuffer(wasm::Bytes& other) { return m_buffer.swap(other); }
     bool isAligned(int alignment) const {
       return m_buffer.isAligned(alignment);

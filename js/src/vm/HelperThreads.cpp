@@ -1529,7 +1529,7 @@ void FreeDelazifyTask::runHelperThreadTask(AutoLockHelperThreadState& locked) {
 
 //== PromiseHelperTask ====================================================
 
-#if defined(GECKO_W10M)
+#if defined(GECKO_W10M) && (defined(_M_ARM) || defined(__arm__))
 size_t GlobalHelperThreadState::runnablePromiseTaskIndex(
     const AutoLockHelperThreadState& lock) {
   bool largeRunning = false;
@@ -1559,7 +1559,7 @@ bool GlobalHelperThreadState::canStartPromiseHelperTask(
                            /*isMaster=*/true, lock)) {
     return false;
   }
-#if defined(GECKO_W10M)
+#if defined(GECKO_W10M) && (defined(_M_ARM) || defined(__arm__))
   return runnablePromiseTaskIndex(lock) != promiseHelperTasks(lock).length();
 #else
   return true;
@@ -1572,7 +1572,7 @@ HelperThreadTask* GlobalHelperThreadState::maybeGetPromiseHelperTask(
     return nullptr;
   }
 
-#if defined(GECKO_W10M)
+#if defined(GECKO_W10M) && (defined(_M_ARM) || defined(__arm__))
   auto& pending = promiseHelperTasks(lock);
   const size_t index = runnablePromiseTaskIndex(lock);
   MOZ_ASSERT(index < pending.length());

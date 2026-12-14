@@ -456,8 +456,109 @@ SwapChain11::~SwapChain11()
 }
 
 #if defined(ANGLE_ENABLE_WINDOWS_UWP)
+void SwapChain11::sampleDisplayPacing(UINT interval)
+{
+    auto &p = mDisplayPacing;
+    if (mFirstSwap)
+    {
+        p = {};
+        p.disabled = !static_cast<const NativeWindow11WinRT *>(mNativeWindow)
+                          ->usesGlobalPanelMetrics();
+        return;
+    }
+    if (p.disabled)
+        return;
+
+    const ULONGLONG now = GetTickCount64();
+    const bool idle = now - p.last > 200;
+    p.last = now;
+    if (idle)
+    {
+        p = {};
+        p.last = now;
+        p.next = now + 1000;
+        return;
+    }
+    if (now < p.next)
+        return;
+
+    // Sample a short burst. Never force a DWM flush or wait for new statistics.
+    LARGE_INTEGER start = {}, end = {};
+    DXGI_FRAME_STATISTICS stats = {};
+    QueryPerformanceCounter(&start);
+    const HRESULT hr = mSwapChain->GetFrameStatistics(&stats);
+    QueryPerformanceCounter(&end);
+    const double costMs = mQPCFrequency > 0
+                              ? 1000.0 * (end.QuadPart - start.QuadPart) / mQPCFrequency
+                              : 0.0;
+    char line[256];
+    if ((FAILED(hr) && hr != DXGI_ERROR_FRAME_STATISTICS_DISJOINT) || costMs > 1.0)
+    {
+        snprintf(line, sizeof(line),
+                 "angle: diag: dxgi-pacing chain=%u disabled hr=0x%08lx cost_ms=%.3f",
+                 mDiagnosticId, static_cast<unsigned long>(hr), costMs);
+        AngleUwpNote(line);
+        p.disabled = true;
+        return;
+    }
+
+    if (FAILED(hr) || (!stats.PresentCount && !stats.PresentRefreshCount))
+    {
+        ++p.unknown;
+        p.valid = false;
+        p.previousLong = false;
+    }
+    else
+    {
+        if (p.valid)
+        {
+            const UINT advances = stats.PresentCount - p.count;
+            const UINT ticks = stats.PresentRefreshCount - p.refresh;
+            if (!advances && !ticks)
+            {
+                ++p.repeated;
+            }
+            else if (advances != 1 || !ticks || ticks > 120)
+            {
+                ++p.unknown;
+                p.previousLong = false;
+            }
+            else
+            {
+                if (ticks == 1)
+                {
+                    ++p.one;
+                    if (p.previousLong)
+                        ++p.longShort;
+                }
+                else if (ticks == 2)
+                    ++p.two;
+                else
+                    ++p.more;
+                p.previousLong = ticks >= 3;
+            }
+        }
+        p.valid = true;
+        p.count = stats.PresentCount;
+        p.refresh = stats.PresentRefreshCount;
+    }
+    if (++p.samples == 48)
+    {
+        snprintf(line, sizeof(line),
+                 "angle: diag: dxgi-pacing chain=%u interval=%u samples=%u "
+                 "ticks1=%u ticks2=%u ticks3plus=%u long_then_short=%u repeated=%u unknown=%u",
+                 mDiagnosticId, interval, p.samples, p.one, p.two, p.more, p.longShort,
+                 p.repeated, p.unknown);
+        AngleUwpNote(line);
+        p = {};
+        p.last = now;
+        p.next = now + 10000;
+    }
+}
+
 void SwapChain11::traceCommand(const char *stage, HRESULT result, bool resources)
 {
+    if (SUCCEEDED(result) && !AngleUwpTraceEnabled()) return;
     auto *device = mRenderer->getDevice();
     const HRESULT reason = device->GetDeviceRemovedReason();
     const bool lost = FAILED(reason) && !mDiagnosticLost;
@@ -1599,20 +1700,28 @@ EGLint SwapChain11::swapRect(DisplayD3D *displayD3D,
 #endif
 #if defined(ANGLE_ENABLE_WINDOWS_UWP)
     ++mDiagnosticFrame;
-    char rectangle[160];
-    const bool validRect = x >= 0 && y >= 0 && width >= 0 && height >= 0 &&
-        static_cast<int64_t>(x) + width <= mWidth &&
-        static_cast<int64_t>(y) + height <= mHeight;
-    snprintf(rectangle, sizeof(rectangle), "swapRect-before-copy rect=%d,%d %dx%d valid=%d",
-             x, y, width, height, int(validRect));
-    traceCommand(rectangle, validRect ? S_OK : E_INVALIDARG, mDiagnosticFrame <= 3);
-    // The trace has already queried device removal. Stop before touching a
-    // removed device, including the diagnostic queries and the copy draw.
-    if (mDiagnosticLost && FAILED(mRenderer->getDevice()->GetDeviceRemovedReason()))
+    const bool tracing = AngleUwpTraceEnabled();
+    if (tracing)
     {
+        char rectangle[160];
+        const bool validRect = x >= 0 && y >= 0 && width >= 0 && height >= 0 &&
+            static_cast<int64_t>(x) + width <= mWidth &&
+            static_cast<int64_t>(y) + height <= mHeight;
+        snprintf(rectangle, sizeof(rectangle), "swapRect-before-copy rect=%d,%d %dx%d valid=%d",
+                 x, y, width, height, int(validRect));
+        traceCommand(rectangle, validRect ? S_OK : E_INVALIDARG, mDiagnosticFrame <= 3);
+    }
+    // Device loss must stop submissions even with breadcrumbs disabled.
+    const HRESULT beforeCopy = mRenderer->getDevice()->GetDeviceRemovedReason();
+    if (FAILED(beforeCopy))
+    {
+        traceCommand("device-lost-before-copy", beforeCopy);
         return EGL_CONTEXT_LOST;
     }
-    probeProgress("before-copy");
+    if (tracing)
+    {
+        probeProgress("before-copy");
+    }
 #endif
     if (mNeedsOffscreenTexture)
     {
@@ -1624,17 +1733,22 @@ EGLint SwapChain11::swapRect(DisplayD3D *displayD3D,
     }
 
 #if defined(ANGLE_ENABLE_WINDOWS_UWP)
-    traceCommand("swapRect-after-copy");
-    if (mDiagnosticLost && FAILED(mRenderer->getDevice()->GetDeviceRemovedReason()))
+    const HRESULT afterCopy = mRenderer->getDevice()->GetDeviceRemovedReason();
+    if (FAILED(afterCopy))
     {
+        traceCommand("device-lost-after-copy", afterCopy);
         return EGL_CONTEXT_LOST;
     }
-    probeProgress("after-copy");
+    if (tracing)
+    {
+        traceCommand("swapRect-after-copy");
+        probeProgress("after-copy");
+    }
 #endif
     EGLint result = present(displayD3D, x, y, width, height);
 #if defined(ANGLE_ENABLE_WINDOWS_UWP)
     traceCommand("swapRect-after-present", result == EGL_SUCCESS ? S_OK : E_FAIL);
-    probeProgress("after-present");
+    if (tracing) probeProgress("after-present");
 #endif
     return result;
 }
@@ -1669,7 +1783,7 @@ EGLint SwapChain11::copyOffscreenToBackbuffer(DisplayD3D *displayD3D,
 #if defined(ANGLE_ENABLE_WINDOWS_UWP)
         traceCommand("copy-vertex-Map-failed", result);
         if (d3d11::isDeviceLostError(result) ||
-            (mDiagnosticLost && FAILED(mRenderer->getDevice()->GetDeviceRemovedReason())))
+            FAILED(mRenderer->getDevice()->GetDeviceRemovedReason()))
         {
             return EGL_CONTEXT_LOST;
         }
@@ -1825,6 +1939,15 @@ EGLint SwapChain11::present(DisplayD3D *displayD3D, EGLint x, EGLint y, EGLint w
 
 #if defined(ANGLE_ENABLE_WINDOWS_UWP)
     traceCommand("Present-return", result);
+    if (result == S_OK)
+    {
+        sampleDisplayPacing(swapInterval);
+    }
+    else
+    {
+        mDisplayPacing.valid = false;
+        mDisplayPacing.previousLong = false;
+    }
     if (mFirstSwap)
     {
         char note[96];

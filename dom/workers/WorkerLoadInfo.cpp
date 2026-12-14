@@ -3,6 +3,10 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 #include "WorkerLoadInfo.h"
+#if defined(GECKO_W10M)
+#  include "WindowDestroyedEvent.h"
+#  include "nsPIDOMWindow.h"
+#endif
 
 #include "WorkerPrivate.h"
 #include "mozilla/BasePrincipal.h"
@@ -38,6 +42,9 @@ class MainThreadReleaseRunnable final : public Runnable {
   nsCOMPtr<nsILoadGroup> mLoadGroupToCancel;
 
  public:
+#if defined(GECKO_W10M)
+  uint64_t mWasmWindowId = 0;
+#endif
   MainThreadReleaseRunnable(nsTArray<nsCOMPtr<nsISupports>>&& aDoomed,
                             nsCOMPtr<nsILoadGroup>&& aLoadGroupToCancel)
       : mozilla::Runnable("MainThreadReleaseRunnable"),
@@ -55,6 +62,11 @@ class MainThreadReleaseRunnable final : public Runnable {
     }
 
     mDoomed.Clear();
+#if defined(GECKO_W10M)
+    if (mWasmWindowId) {
+      WindowDestroyedEvent::EndWorkerWindowRelease(mWasmWindowId);
+    }
+#endif
     return NS_OK;
   }
 
@@ -331,6 +343,9 @@ bool WorkerLoadInfo::ProxyReleaseMainThreadObjects(
   static const uint32_t kDoomedCount = 11;
   nsTArray<nsCOMPtr<nsISupports>> doomed(kDoomedCount);
 
+#if defined(GECKO_W10M)
+  const uint64_t windowId = NS_IsMainThread() && mWindow ? mWindow->WindowID() : 0;
+#endif
   SwapToISupportsArray(mWindow, doomed);
   SwapToISupportsArray(mScriptContext, doomed);
   SwapToISupportsArray(mBaseURI, doomed);
@@ -348,6 +363,16 @@ bool WorkerLoadInfo::ProxyReleaseMainThreadObjects(
 
   RefPtr<MainThreadReleaseRunnable> runnable = new MainThreadReleaseRunnable(
       std::move(doomed), std::move(aLoadGroupToCancel));
+#if defined(GECKO_W10M)
+  if (windowId && WindowDestroyedEvent::BeginWorkerWindowRelease(windowId)) {
+    runnable->mWasmWindowId = windowId;
+    if (NS_FAILED(aWorkerPrivate->DispatchToMainThread(runnable.forget()))) {
+      WindowDestroyedEvent::EndWorkerWindowRelease(windowId);
+      return false;
+    }
+    return true;
+  }
+#endif
   return NS_SUCCEEDED(aWorkerPrivate->DispatchToMainThread(runnable.forget()));
 }
 

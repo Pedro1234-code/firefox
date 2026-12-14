@@ -53,7 +53,7 @@ class RenderCompositorEGL : public RenderCompositor {
   gfx::DeviceResetReason IsContextLost(bool aForce) override;
   bool HasSharedDeviceReset() const override;
   bool HasPendingReadback() const override {
-    return !mPrivateSyncFailed && mReadbackFence;
+    return !mPrivateSyncFailed && (mReadbackFence || mReadbackResizePending);
   }
   RenderedFrameId GetLastCompletedFrameId() override;
   RenderedFrameId UpdateFrameId() override;
@@ -91,6 +91,7 @@ class RenderCompositorEGL : public RenderCompositor {
   gfx::IntSize mReadbackSize;
   nsTArray<uint8_t> mReadbackPixels;
   bool mReadbackDirty = false;
+  bool mReadbackResizePending = false;
   GLuint mReadbackBuffer = 0;
   GLsync mReadbackFence = nullptr;
   bool QueueReadback();
@@ -108,7 +109,7 @@ class RenderCompositorEGL : public RenderCompositor {
   bool mPrivateFailureNoted = false;
   bool mPrivateSyncFailed = false;
   RefPtr<ID3D11Device> DiagnosticDevice() const;
-  void InsertFrameCompletionQuery(RenderedFrameId aFrameId);
+  bool InsertFrameCompletionQuery(RenderedFrameId aFrameId);
   std::queue<std::pair<RenderedFrameId, RefPtr<ID3D11Query>>> mFrameQueries;
   RefPtr<ID3D11Query> mRecycledFrameQuery;
   RenderedFrameId mLastCompletedFrameId;
@@ -150,6 +151,17 @@ class RenderCompositorEGL : public RenderCompositor {
   bool mTopLeftOrigin = false;
   // For the note every ten seconds: what presenting cost.
   TimeStamp mPresentStatsStart;
+  ID3D11Device* mAngleDevice = nullptr;  // Borrowed from the EGL display.
+  TimeStamp mLastPosted;
+  struct PresentPacing {
+    uint32_t under25 = 0;
+    uint32_t under42 = 0;
+    uint32_t under59 = 0;
+    uint32_t longer = 0;
+    uint32_t longShort = 0;
+    double maxMs = 0;
+  } mPacing;
+  bool mPreviousLong = false;
   uint32_t mPresentFrames = 0;
   uint32_t mPresentSkipped = 0;
   uint32_t mPresentWhole = 0;

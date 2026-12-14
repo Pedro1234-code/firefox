@@ -141,6 +141,21 @@ ModuleGenerator::~ModuleGenerator() {
     MOZ_ASSERT(!outstanding_);
   }
 
+#if defined(GECKO_W10M) && defined(JS_CODEGEN_X64) && defined(XP_WIN)
+  // A completed block has already released its assembler. Include partial
+  // output on failure, before destruction drops the remaining metadata.
+  if (masm_ && compileState_ != CompileState::LazyTier2 &&
+      codeMeta_->codeSectionSize() >= LargeWasmCompilationThreshold) {
+    char note[192];
+    SprintfLiteral(note, "wasm: linker aborted code=%u state=%d assembled=%u "
+                         "assembler_oom=%d cancelled=%d",
+                   unsigned(codeMeta_->codeSectionSize()), int(compileState_),
+                   unsigned(masm_->size()), int(masm_->oom()),
+                   int(cancelled_ && *cancelled_));
+    GeckoW10mNote(note);
+  }
+#endif
+
   // Propagate error state.
   if (error_ && !*error_) {
     AutoLockHelperThreadState lock;
@@ -702,7 +717,9 @@ bool ModuleGenerator::initTasks() {
     numTasks = 2 * GetMaxWasmCompilationThreads();
 #if defined(GECKO_W10M)
     if (codeMeta_->codeSectionSize() >= LargeWasmCompilationThreshold) {
+#  if defined(_M_ARM) || defined(__arm__)
       numTasks = std::min(numTasks, LargeWasmCompilationTasks);
+#  endif
       char note[160];
       SprintfLiteral(note,
                      "wasm: large module batching, code=%u bytes tasks=%u "
@@ -759,6 +776,12 @@ bool ModuleGenerator::finishTask(CompileTask* task) {
   }
 
   task->output.clear();
+#if defined(GECKO_W10M) && defined(JS_CODEGEN_X64) && defined(XP_WIN)
+  // Keep normal batches reusable, but don't pin an outlier on every worker.
+  if (task->output.bytes.capacity() >= 1024 * 1024) {
+    task->output.bytes.clearAndFree();
+  }
+#endif
 
   MOZ_ASSERT(task->inputs.empty());
   MOZ_ASSERT(task->output.empty());
@@ -944,8 +967,13 @@ bool ModuleGenerator::finishCodeBlock(CodeBlockResult* result) {
 
   lastPatchedCallSite_ = 0;
   startOfUnpatchedCallsites_ = 0;
+#if defined(GECKO_W10M) && defined(JS_CODEGEN_X64) && defined(XP_WIN)
+  callSiteTargets_.clearAndFree();
+  callFarJumps_.clearAndFree();
+#else
   callSiteTargets_.clear();
   callFarJumps_.clear();
+#endif
 
   // None of the linking or far-jump operations should emit masm metadata.
 
@@ -1137,18 +1165,37 @@ bool ModuleGenerator::startCompleteTier() {
   size_t codeSectionSize =
       codeMeta_->codeSectionRange ? codeMeta_->codeSectionRange->size() : 0;
 
-  size_t estimatedCodeSize =
-      size_t(1.2 * EstimateCompiledCodeSize(tier(), codeSectionSize));
-  (void)masm_->reserve(std::min(estimatedCodeSize, MaxCodeBytesPerProcess));
+  bool scratch = false;
+#if defined(GECKO_W10M) && defined(JS_CODEGEN_X64) && defined(XP_WIN)
+  if (codeSectionSize >= LargeWasmCompilationThreshold) {
+    scratch = masm_->initWasmScratch();
+    char note[160];
+    SprintfLiteral(note, "wasm: linker begin code=%u state=%d scratch=%s",
+                   unsigned(codeSectionSize), int(compileState_),
+                   scratch ? "mapped" : "heap");
+    GeckoW10mNote(note);
+  }
+#endif
+  if (!scratch) {
+    size_t estimatedCodeSize =
+        size_t(1.2 * EstimateCompiledCodeSize(tier(), codeSectionSize));
+    (void)masm_->reserve(std::min(estimatedCodeSize, MaxCodeBytesPerProcess));
+  }
 
   (void)codeBlock_->codeRanges.reserve(2 * codeMeta_->numFuncDefs());
 
+  // Avoid eagerly allocating full-size offset tables for each concurrent
+  // module. The vectors still grow with the actual number of sites.
+  size_t hint = codeSectionSize;
+#if defined(GECKO_W10M) && defined(JS_CODEGEN_X64) && defined(XP_WIN)
+  hint = std::min(hint, LargeWasmCompilationThreshold);
+#endif
   const size_t ByteCodesPerCallSite = 50;
-  (void)codeBlock_->callSites.reserve(codeSectionSize / ByteCodesPerCallSite);
+  (void)codeBlock_->callSites.reserve(hint / ByteCodesPerCallSite);
 
   const size_t ByteCodesPerOOBTrap = 10;
   (void)codeBlock_->trapSites.reserve(Trap::OutOfBounds,
-                                      codeSectionSize / ByteCodesPerOOBTrap);
+                                      hint / ByteCodesPerOOBTrap);
 
   // Accumulate all exported functions:
   // - explicitly marked as such;
@@ -1251,6 +1298,23 @@ bool ModuleGenerator::finishTier(CompileAndLinkStats* tierStats,
     return false;
   }
 
+#if defined(GECKO_W10M) && defined(JS_CODEGEN_X64) && defined(XP_WIN)
+  // All workers have returned and the last entry stub has been linked.
+  // Discard batch storage before allocating the executable copy.
+  MOZ_ASSERT(!currentTask_ && !outstanding_);
+  MOZ_ASSERT(freeTasks_.length() == tasks_.length());
+  freeTasks_.clearAndFree();
+  tasks_.clearAndFree();
+  if (compileState_ != CompileState::LazyTier2 &&
+      codeMeta_->codeSectionSize() >= LargeWasmCompilationThreshold) {
+    char note[160];
+    SprintfLiteral(note, "wasm: batches released code=%u state=%d assembled=%u",
+                   unsigned(codeMeta_->codeSectionSize()), int(compileState_),
+                   unsigned(masm_->size()));
+    GeckoW10mNote(note);
+  }
+#endif
+
   // Return the tier statistics and clear them
   *tierStats = tierStats_;
   tierStats_.clear();
@@ -1313,6 +1377,12 @@ SharedModule ModuleGenerator::finishModule(
       return nullptr;
     }
     BytecodeSpan payloadSpan = bytecodeSource.getSpan(srcRange.payload);
+#if defined(GECKO_W10M) && defined(JS_CODEGEN_X64)
+    if (payloadSpan.size() >= 64 * 1024 &&
+        !payload->vector.initCapacity(payloadSpan.size())) {
+      return nullptr;
+    }
+#endif
     if (!payload->append(payloadSpan.data(), payloadSpan.size())) {
       return nullptr;
     }

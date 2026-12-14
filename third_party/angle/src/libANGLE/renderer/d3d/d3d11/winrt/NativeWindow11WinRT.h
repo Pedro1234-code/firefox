@@ -21,6 +21,7 @@
 #define LIBANGLE_RENDERER_D3D_D3D11_WINRT_NATIVEWINDOW11WINRT_H_
 
 #include "libANGLE/renderer/d3d/d3d11/NativeWindow11.h"
+#include <cstdint>
 #include <memory>
 
 struct ISwapChainPanelNative;
@@ -57,6 +58,7 @@ class NativeWindow11WinRT;
 // chain exists, every time, and with nothing raised in between. These two
 // halves are the only two things that happen in that gap.
 int AngleUwpMode();
+bool AngleUwpTraceEnabled();
 void AngleUwpNote(const char *text);
 bool AngleUwpPanelCapacity(LONG *width, LONG *height, const NativeWindow11WinRT *window = nullptr);
 int AngleUwpCapacityMode(const NativeWindow11WinRT *window = nullptr);
@@ -75,6 +77,7 @@ class NativeWindow11WinRT : public NativeWindow11
     bool isIconic() const override;
     bool panelCapacity(LONG *width, LONG *height) const;
     int panelCapacityMode() const;
+    bool usesGlobalPanelMetrics() const { return !mMetrics; }
     void panelScale(float *x, float *y) const;
 
     HRESULT createSwapChain(ID3D11Device *device,
@@ -93,6 +96,10 @@ class NativeWindow11WinRT : public NativeWindow11
     static bool IsValidNativeWindow(EGLNativeWindowType window);
 
   private:
+    HRESULT setPanelSwapChain(IDXGISwapChain *swapChain, bool destroying = false);
+    uint64_t mPanelBindingId = 0;
+    bool mPanelHasSwapChain = false;
+
     // The panel this presents to, and the size it was last given. The size is
     // remembered rather than asked for because it belongs to the UI thread and
     // this is called from the renderer's.

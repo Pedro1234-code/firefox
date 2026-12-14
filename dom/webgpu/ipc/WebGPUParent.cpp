@@ -6,6 +6,11 @@
 
 #include <unordered_set>
 
+#if defined(GECKO_W10M)
+#  include "mozilla/Sprintf.h"
+extern "C" void GeckoW10mNote(const char* text);
+#endif
+
 #include "ExternalTexture.h"
 #include "mozilla/ScopeExit.h"
 #include "mozilla/dom/WebGPUBinding.h"
@@ -353,6 +358,9 @@ extern ffi::WGPUBufferMapClosure wgpu_parent_build_buffer_map_closure(
       new WebGPUParent::MapRequest{parent, aDeviceId, aBufferId, aMode, aOffset,
                                    aSize});
 
+#if defined(GECKO_W10M)
+  request->mStarted = parent->BeginWait(WebGPUParent::WaitKind::Map);
+#endif
   ffi::WGPUBufferMapClosure closure = {
       &WebGPUParent::MapCallback,
       reinterpret_cast<uint8_t*>(request.release())};
@@ -368,6 +376,9 @@ wgpu_parent_build_submitted_work_done_closure(WGPUWebGPUParentPtr aParent,
   std::unique_ptr<WebGPUParent::OnSubmittedWorkDoneRequest> request(
       new WebGPUParent::OnSubmittedWorkDoneRequest{parent, aQueueId});
 
+#if defined(GECKO_W10M)
+  request->mStarted = parent->BeginWait(WebGPUParent::WaitKind::WorkDone);
+#endif
   ffi::WGPUSubmittedWorkDoneClosure closure = {
       &WebGPUParent::OnSubmittedWorkDoneCallback,
       reinterpret_cast<uint8_t*>(request.release())};
@@ -497,6 +508,17 @@ class PresentationData {
 
   bool mReadbackSnapshotCallbackCalled = false;
 
+#if defined(GECKO_W10M)
+  struct SwapPacing {
+    TimeStamp start;
+    TimeStamp last;
+    uint32_t shared = 0;
+    uint32_t readback = 0;
+    uint32_t gaps = 0;
+    double maxMs = 0;
+  } mSwapPacing;
+#endif
+
   PresentationData(WebGPUParent* aParent, bool aUseSharedTextureInSwapChain,
                    RawId aDeviceId, RawId aQueueId,
                    const layers::RGBDescriptor& aDesc, uint32_t aBufferStride,
@@ -527,8 +549,93 @@ WebGPUParent::WebGPUParent(const dom::ContentParentId& aContentId)
 
 WebGPUParent::~WebGPUParent() = default;
 
+#if defined(GECKO_W10M)
+static constexpr uint64_t kActivePollMs = 4;
+
+void WebGPUParent::SetPollInterval(uint64_t aMilliseconds) {
+  mTimer.Stop();
+  mTimer.Start(base::TimeDelta::FromMilliseconds(aMilliseconds), this,
+               &WebGPUParent::MaintainDevices);
+}
+
+// Rust dispatches both completions back to this actor's event target.
+// Only change cadence on transitions so overlapping requests never defer a poll.
+TimeStamp WebGPUParent::BeginWait(WaitKind aKind) {
+  const auto now = TimeStamp::Now();
+  if (!HasPendingWaits()) {
+    SetPollInterval(kActivePollMs);
+  }
+  auto& stats = aKind == WaitKind::Map ? mMapWaits : mWorkWaits;
+  if (++stats.mPending == 1) {
+    stats.mLastProgress = now;
+  }
+  return now;
+}
+
+void WebGPUParent::FinishWait(WaitKind aKind, TimeStamp aStarted, bool aFailed) {
+  auto& stats = aKind == WaitKind::Map ? mMapWaits : mWorkWaits;
+  MOZ_ASSERT(stats.mPending);
+  --stats.mPending;
+  const auto now = TimeStamp::Now();
+  const double elapsed = (now - aStarted).ToMilliseconds();
+  stats.mLastProgress = now;
+  ++stats.mCompleted;
+  stats.mErrors += aFailed;
+  stats.mTotalMs += elapsed;
+  if (elapsed > stats.mMaxMs) {
+    stats.mMaxMs = elapsed;
+  }
+  if (!HasPendingWaits()) {
+    SetPollInterval(POLL_TIME_MS);
+  }
+  LogWaits(aKind, now);
+}
+
+void WebGPUParent::LogWaits(WaitKind aKind, TimeStamp aNow, bool aClosing) {
+  auto& stats = aKind == WaitKind::Map ? mMapWaits : mWorkWaits;
+  if (!stats.mPending && !stats.mCompleted) {
+    return;
+  }
+  const double stalled = stats.mPending
+      ? (aNow - stats.mLastProgress).ToMilliseconds()
+      : 0.0;
+  if (!aClosing) {
+    const bool urgent = stalled >= 1000 || stats.mMaxMs >= 100 || stats.mErrors;
+    if (!stats.mCompleted && !urgent) {
+      return;
+    }
+    if (!stats.mLastLog.IsNull() &&
+        (aNow - stats.mLastLog).ToSeconds() < (urgent ? 1.0 : 5.0)) {
+      return;
+    }
+  }
+  char note[320];
+  SprintfLiteral(note,
+                 "webgpu-wait: actor=%p op=%s completed=%u pending=%u "
+                 "errors=%u avg_ms=%.2f max_ms=%.2f no_progress_ms=%.0f "
+                 "active_poll_ms=%u current_poll_ms=%u closing=%d",
+                 static_cast<void*>(this),
+                 aKind == WaitKind::Map ? "mapAsync" : "onSubmittedWorkDone",
+                 stats.mCompleted, stats.mPending, stats.mErrors,
+                 stats.mCompleted ? stats.mTotalMs / stats.mCompleted : 0.0,
+                 stats.mMaxMs, stalled, static_cast<unsigned>(kActivePollMs),
+                 aClosing ? 0u : static_cast<unsigned>(
+                     HasPendingWaits() ? kActivePollMs : POLL_TIME_MS),
+                 int(aClosing));
+  GeckoW10mNote(note);
+  stats.mLastLog = aNow;
+  stats.mCompleted = stats.mErrors = 0;
+  stats.mTotalMs = stats.mMaxMs = 0;
+}
+#endif
+
 void WebGPUParent::MaintainDevices() {
   ffi::wgpu_server_poll_all_devices(mContext.get(), false);
+#if defined(GECKO_W10M)
+  const auto now = TimeStamp::Now();
+  LogWaits(WaitKind::Map, now);
+  LogWaits(WaitKind::WorkDone, now);
+#endif
 }
 
 void WebGPUParent::LoseDevice(const RawId aDeviceId,
@@ -724,6 +831,12 @@ void WebGPUParent::MapCallback(uint8_t* aUserData,
   if (!req->mParent) {
     return;
   }
+#if defined(GECKO_W10M)
+  if (req->mParent->mTimer.IsRunning()) {
+    req->mParent->FinishWait(WaitKind::Map, req->mStarted,
+                           aStatus != ffi::WGPUBufferMapAsyncStatus_Success);
+  }
+#endif
   if (!req->mParent->CanSend()) {
     return;
   }
@@ -919,6 +1032,11 @@ void WebGPUParent::OnSubmittedWorkDoneCallback(uint8_t* userdata) {
   if (!req->mParent) {
     return;
   }
+#if defined(GECKO_W10M)
+  if (req->mParent->mTimer.IsRunning()) {
+    req->mParent->FinishWait(WaitKind::WorkDone, req->mStarted, false);
+  }
+#endif
   if (!req->mParent->CanSend()) {
     return;
   }
@@ -1463,6 +1581,36 @@ void WebGPUParent::SwapChainPresent(
 
   RefPtr<PresentationData> data = lookup->second.get();
 
+#if defined(GECKO_W10M)
+  auto& pacing = data->mSwapPacing;
+  const auto arrival = TimeStamp::Now();
+  if (pacing.start.IsNull()) pacing.start = arrival;
+  if (!pacing.last.IsNull()) {
+    const double gap = (arrival - pacing.last).ToMilliseconds();
+    if (gap >= 42) ++pacing.gaps;
+    if (gap > pacing.maxMs) pacing.maxMs = gap;
+  }
+  if (data->mUseSharedTextureInSwapChain) {
+    ++pacing.shared;
+  } else {
+    ++pacing.readback;
+  }
+  if ((arrival - pacing.start).ToSeconds() >= 10) {
+    if (pacing.shared + pacing.readback >= 100) {
+      char line[200];
+      SprintfLiteral(line,
+                     "pacing: webgpu requests owner=%llu shared=%u readback=%u "
+                     "arrival_ge42=%u max_gap_ms=%.2f",
+                     static_cast<unsigned long long>(aOwnerId.mId),
+                     pacing.shared, pacing.readback, pacing.gaps, pacing.maxMs);
+      GeckoW10mNote(line);
+    }
+    pacing = {};
+    pacing.start = arrival;
+  }
+  pacing.last = arrival;
+#endif
+
   if (data->mUseSharedTextureInSwapChain) {
     auto it = mSharedTextures.find(aTextureId);
     if (it == mSharedTextures.end()) {
@@ -1660,6 +1808,11 @@ void WebGPUParent::SwapChainDrop(const layers::RemoteTextureOwnerId& aOwnerId,
 
 void WebGPUParent::ActorDestroy(ActorDestroyReason aWhy) {
   mTimer.Stop();
+#if defined(GECKO_W10M)
+  const auto now = TimeStamp::Now();
+  LogWaits(WaitKind::Map, now, true);
+  LogWaits(WaitKind::WorkDone, now, true);
+#endif
   mPresentationDataMap.clear();
   if (mRemoteTextureOwner) {
     mRemoteTextureOwner->UnregisterAllTextureOwners();

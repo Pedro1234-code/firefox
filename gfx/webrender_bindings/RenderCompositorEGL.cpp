@@ -121,9 +121,9 @@ gfx::DeviceResetReason RenderCompositorEGL::IsContextLost(bool force) {
   }
 }
 
-void RenderCompositorEGL::InsertFrameCompletionQuery(RenderedFrameId aFrameId) {
+bool RenderCompositorEGL::InsertFrameCompletionQuery(RenderedFrameId aFrameId) {
   const RefPtr<ID3D11Device> device = DiagnosticDevice();
-  if (!device || FAILED(device->GetDeviceRemovedReason())) return;
+  if (!device || FAILED(device->GetDeviceRemovedReason())) return false;
 
   RefPtr<ID3D11Query> query = mRecycledFrameQuery.forget();
   if (!query) {
@@ -131,15 +131,23 @@ void RenderCompositorEGL::InsertFrameCompletionQuery(RenderedFrameId aFrameId) {
     const HRESULT hr = device->CreateQuery(&desc, getter_AddRefs(query));
     if (FAILED(hr)) {
       gfxCriticalNoteOnce << "EGL frame completion query failed: " << gfx::hexa(hr);
-      return;
+      return false;
     }
   }
   RefPtr<ID3D11DeviceContext> context;
   device->GetImmediateContext(getter_AddRefs(context));
-  gl()->fFlush();
-  context->End(query);
-  context->Flush();
+  // ANGLE's Renderer11::flush submits this same immediate context. Include
+  // the completion marker in that batch, before signaling the read fence.
+  if (!mPrivateWindowId && !mReadbackSurface && mAngleDevice == device.get()) {
+    context->End(query);
+    gl()->fFlush();
+  } else {
+    gl()->fFlush();
+    context->End(query);
+    context->Flush();
+  }
   mFrameQueries.emplace(aFrameId, std::move(query));
+  return true;
 }
 
 RenderedFrameId RenderCompositorEGL::GetLastCompletedFrameId() {
@@ -183,29 +191,48 @@ UniquePtr<RenderCompositor> RenderCompositorEGL::Create(
   const uint64_t privateId = gecko_w10m_managed_id_for_widget(aWidget.get());
   if (privateId) {
     RefPtr<ID3D11Device> device;
-    RefPtr<gl::GLContext> context = CreatePrivateWindowGL(privateId, device, aError);
-    if (!context) return nullptr;
-    const bool readback = !gecko_w10m_managed_direct_present(privateId);
-    if (readback && (!context->IsSupported(gl::GLFeature::sync) ||
-                     !context->IsSupported(gl::GLFeature::map_buffer_range))) {
-      aError.AssignLiteral("PrivateGL(asynchronous readback unavailable)");
-      return nullptr;
+    const auto makeCompositor = [&](bool readback)
+        -> UniquePtr<RenderCompositorEGL> {
+      aError.Truncate();
+      RefPtr<gl::GLContext> context =
+          CreatePrivateWindowGL(privateId, device, aError);
+      if (!context) return nullptr;
+      if (readback && (!context->IsSupported(gl::GLFeature::sync) ||
+                       !context->IsSupported(gl::GLFeature::map_buffer_range))) {
+        aError.AssignLiteral("PrivateGL(asynchronous readback unavailable)");
+        return nullptr;
+      }
+      auto compositor = MakeUnique<RenderCompositorEGL>(aWidget, std::move(context), readback);
+      compositor->mPrivateDevice = device;
+      compositor->mPrivateWindowId = privateId;
+      if (compositor->mEGLSurface == EGL_NO_SURFACE || !compositor->MakeCurrent()) {
+        aError.AssignLiteral("PrivateGL(window surface)");
+        return nullptr;
+      }
+      return compositor;
+    };
+
+    const bool directPresent = gecko_w10m_managed_direct_present(privateId);
+    auto compositor = makeCompositor(!directPresent);
+    if (!compositor && directPresent && device &&
+        SUCCEEDED(device->GetDeviceRemovedReason()) &&
+        aError.EqualsLiteral("PrivateGL(window surface)")) {
+      // Failure to bind this panel does not imply the shared GPU is lost.
+      // Try a fresh EGL context without the panel, preserving acceleration.
+      GeckoW10mNote("gfx: webapp panel unavailable; trying GPU framebuffer readback");
+      compositor = makeCompositor(true);
     }
-    auto compositor = MakeUnique<RenderCompositorEGL>(aWidget, std::move(context), readback);
-    GeckoW10mNote(readback ? "gfx: webapp GPU explicit framebuffer readback"
-                           : "gfx: webapp GPU direct presentation");
-    compositor->mPrivateDevice = device;
-    compositor->mPrivateWindowId = privateId;
+    if (!compositor) return nullptr;
     compositor->mSyncObject = layers::SyncObjectHost::CreateSyncObjectHost(device);
     if (!compositor->mSyncObject || !compositor->mSyncObject->Init()) {
       aError.AssignLiteral("PrivateGL(texture synchronization initialization)");
       return nullptr;
     }
+    GeckoW10mNote(compositor->mReadbackSurface
+                      ? "gfx: webapp GPU explicit framebuffer readback"
+                      : "gfx: webapp GPU direct presentation");
     GeckoW10mNote(nsPrintfCString("gfx: private-window-v1 id=%llu texture-sync ready",
         static_cast<unsigned long long>(privateId)).get());
-    if (compositor->mEGLSurface == EGL_NO_SURFACE || !compositor->MakeCurrent()) {
-      aError.AssignLiteral("PrivateGL(window surface)"); return nullptr;
-    }
     return compositor;
   }
 #endif
@@ -218,7 +245,21 @@ UniquePtr<RenderCompositor> RenderCompositorEGL::Create(
     }
     return nullptr;
   }
-  return MakeUnique<RenderCompositorEGL>(aWidget, std::move(gl));
+  auto compositor = MakeUnique<RenderCompositorEGL>(aWidget, std::move(gl));
+#if defined(GECKO_W10M)
+  if (compositor->gl()->IsANGLE()) {
+    const auto& egl = gl::GLContextEGL::Cast(compositor->gl())->mEgl;
+    EGLAttrib handle = 0;
+    EGLAttrib device = 0;
+    if (egl->mLib->IsExtensionSupported(gl::EGLLibExtension::EXT_device_query) &&
+        egl->fQueryDisplayAttribEXT(LOCAL_EGL_DEVICE_EXT, &handle) && handle &&
+        egl->mLib->fQueryDeviceAttribEXT(reinterpret_cast<EGLDeviceEXT>(handle),
+                                         LOCAL_EGL_D3D11_DEVICE_ANGLE, &device)) {
+      compositor->mAngleDevice = reinterpret_cast<ID3D11Device*>(device);
+    }
+  }
+#endif
+  return compositor;
 }
 
 EGLSurface RenderCompositorEGL::CreateEGLSurface() {
@@ -383,6 +424,11 @@ RenderCompositorEGL::~RenderCompositorEGL() {
 
 #if defined(GECKO_W10M)
 void RenderCompositorEGL::TraceFrameRouting(const char* aStage) {
+  // Sample successful frames before querying EGL state. Always trace failures.
+  if (mRoutingFrame > 8 && mRoutingFrame % 600 != 0 &&
+      !strstr(aStage, "failed")) {
+    return;
+  }
   const auto& egl = gl::GLContextEGL::Cast(gl())->mEgl;
   const auto draw = egl->mLib->fGetCurrentSurface(LOCAL_EGL_DRAW);
   const auto read = egl->mLib->fGetCurrentSurface(LOCAL_EGL_READ);
@@ -394,8 +440,7 @@ void RenderCompositorEGL::TraceFrameRouting(const char* aStage) {
                    draw != mEGLSurface || read != mEGLSurface;
   // The pre-bind stage is expected to see the previous window's surface.
   const bool beforeBind = strcmp(aStage, "before-bind") == 0;
-  if (mRoutingFrame > 8 && mRoutingFrame % 600 != 0 &&
-      (!bad || beforeBind || mRoutingFailures >= 16)) {
+  if (mRoutingFrame > 8 && mRoutingFrame % 600 != 0 && mRoutingFailures >= 16) {
     return;
   }
   if (bad && !beforeBind) ++mRoutingFailures;
@@ -438,6 +483,9 @@ bool RenderCompositorEGL::BeginFrame() {
   const bool madeCurrent = MakeCurrent();
 #if defined(GECKO_W10M)
   TraceFrameRouting(madeCurrent ? "after-bind" : "bind-failed");
+  // ANGLE can leave the context current even after DXGI has removed the
+  // underlying device. Refuse the frame so the renderer enters reset handling.
+  if (madeCurrent && HasSharedDeviceReset()) return false;
 #endif
   if (!madeCurrent) {
     gfxCriticalNote << "Failed to make render context current, can't draw.";
@@ -487,12 +535,21 @@ RenderedFrameId RenderCompositorEGL::EndFrame(
   }
 #endif
 
+#if defined(GECKO_W10M)
+  // A removal during drawing must bypass completion queries, readback and
+  // presentation. RendererOGL checks for the reset after EndFrame returns.
+  if (HasSharedDeviceReset()) return RenderedFrameId();
+#endif
   RenderedFrameId frameId = GetNextRenderFrameId();
 #if defined(GECKO_W10M)
-  InsertFrameCompletionQuery(frameId);
+  const bool flushed = InsertFrameCompletionQuery(frameId);
   mReadFenceSignaled = false;
   if (mReadFence) {
-    gl()->fFlush();
+    // Keep the private Web App synchronization sequence unchanged. The main
+    // panel has queued no more GL work since the completion query flushed it.
+    if (mPrivateWindowId || !flushed) {
+      gl()->fFlush();
+    }
     mReadFenceSignaled = mReadFence->IncrementAndSignal();
     if (!mReadFenceSignaled) {
       GeckoW10mNote("gfx: EGL D3D11 read fence signal failed");
@@ -513,8 +570,8 @@ RenderedFrameId RenderCompositorEGL::EndFrame(
 #if defined(GECKO_W10M)
   if (mReadbackSurface) {
     mReadbackDirty |= mFullRender || !aDirtyRects.IsEmpty();
-    if (!PollReadback() ||
-        (mReadbackDirty && !mReadbackFence && !QueueReadback())) {
+    if (!PollReadback() || (mReadbackDirty && !mReadbackResizePending &&
+                            !mReadbackFence && !QueueReadback())) {
       mPrivateSyncFailed = true;
       if (!HasSharedDeviceReset()) {
         gecko_w10m_window_graphics_failed(mPrivateWindowId);
@@ -564,6 +621,24 @@ RenderedFrameId RenderCompositorEGL::EndFrame(
       mPresentMs += presentMs;
       mPresentMaxMs = std::max(mPresentMaxMs, presentMs);
       if (posted) {
+        if (!mPrivateWindowId) {
+          if (!mLastPosted.IsNull()) {
+            const double gap = (presentStart - mLastPosted).ToMilliseconds();
+            if (gap < 25) {
+              ++mPacing.under25;
+              if (mPreviousLong) ++mPacing.longShort;
+            } else if (gap < 42) {
+              ++mPacing.under42;
+            } else if (gap < 59) {
+              ++mPacing.under59;
+            } else {
+              ++mPacing.longer;
+            }
+            mPreviousLong = gap >= 42;
+            mPacing.maxMs = std::max(mPacing.maxMs, gap);
+          }
+          mLastPosted = presentStart;
+        }
         gecko_w10m_managed_frame_presented(mWidget->GetWidgetKey());
         mPresentedSize = bufferSize;
         // ANGLE resizes its buffers after a present, when it sees that the
@@ -575,6 +650,8 @@ RenderedFrameId RenderCompositorEGL::EndFrame(
         // after the keyboard opened or closed.
         mFullRender = SurfaceSize() != bufferSize.ToUnknownSize();
       } else {
+        mLastPosted = TimeStamp();
+        mPreviousLong = false;
         // Present the next frame whole, whatever went wrong with this one.
         mFullRender = true;
         const auto surfaceSize = SurfaceSize();
@@ -622,7 +699,17 @@ RenderedFrameId RenderCompositorEGL::EndFrame(
                        presented ? mPresentMs / presented : 0.0,
                        mPresentMaxMs);
         GeckoW10mNote(note);
+        if (!mPrivateWindowId && presented >= 100) {
+          SprintfLiteral(note,
+                         "pacing: EGL submit gap_ms <25=%u 25-42=%u 42-59=%u "
+                         "59plus=%u long_then_short=%u max_ms=%.2f single_flush=%d",
+                         mPacing.under25, mPacing.under42, mPacing.under59,
+                         mPacing.longer, mPacing.longShort, mPacing.maxMs,
+                         mAngleDevice && mAngleDevice == DiagnosticDevice().get());
+          GeckoW10mNote(note);
+        }
       }
+      mPacing = {};
       mPresentStatsStart = now;
       mPresentFrames = mPresentSkipped = mPresentWhole = 0;
       mPresentArea = 0;
@@ -670,6 +757,10 @@ RenderedFrameId RenderCompositorEGL::EndFrame(
 }
 
 void RenderCompositorEGL::Pause() {
+#if defined(GECKO_W10M)
+  mLastPosted = TimeStamp();
+  mPreviousLong = false;
+#endif
   if (kIsAndroid) {
     DestroyEGLSurface();
   }
@@ -811,7 +902,15 @@ void RenderCompositorEGL::DestroyReadbackTarget() {
 
 bool RenderCompositorEGL::EnsureReadbackTarget() {
   const auto size = mWidget->GetClientSize().ToUnknownSize();
+  mReadbackResizePending = false;
   if (mReadbackFramebuffer && size == mReadbackSize) return true;
+  if (mReadbackFence) {
+    // Deleting a fence does not cancel the GPU copy. Keep the existing
+    // framebuffer until that copy retires so resizing cannot queue a new
+    // copy and allocate another set of buffers every frame.
+    mReadbackResizePending = true;
+    return true;
+  }
   GLint limit = 0;
   gl()->fGetIntegerv(LOCAL_GL_MAX_TEXTURE_SIZE, &limit);
   if (size.width <= 0 || size.height <= 0 || size.width > limit ||
@@ -930,6 +1029,9 @@ bool RenderCompositorEGL::PollReadback() {
   }
   context->fDeleteSync(mReadbackFence);
   mReadbackFence = nullptr;
+  // A new framebuffer will replace this one on the next frame. The old
+  // copy has completed, so there is no need to map or publish its pixels.
+  if (mReadbackResizePending) return true;
 
   const int width = mReadbackSize.width;
   const int height = mReadbackSize.height;

@@ -6,6 +6,9 @@
 #define MOZILLA_GFX_RemoteTextureHostWrapper_H
 
 #include "mozilla/Monitor.h"
+#if defined(GECKO_W10M)
+#  include "mozilla/TimeStamp.h"
+#endif
 #include "mozilla/layers/RemoteTextureMap.h"
 #include "mozilla/layers/TextureHost.h"
 
@@ -92,6 +95,11 @@ class RemoteTextureHostWrapper : public TextureHost {
                              mWaitForRemoteTextureOwner);
   }
 
+#if defined(GECKO_W10M)
+  TimeStamp mWebGPUPublished;
+  TimeStamp mImageBridgeArrival;
+  bool mSampledByCompositor = false;
+#endif
   const RemoteTextureId mTextureId;
   const RemoteTextureOwnerId mOwnerId;
   const base::ProcessId mForPid;

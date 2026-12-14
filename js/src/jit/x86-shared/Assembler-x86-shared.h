@@ -454,6 +454,9 @@ class AssemblerX86Shared : public AssemblerShared {
            dataRelocations_.oom();
   }
   bool reserve(size_t size) { return masm.reserve(size); }
+#if defined(GECKO_W10M) && defined(JS_CODEGEN_X64) && defined(XP_WIN)
+  bool initWasmScratch() { return masm.initWasmScratch(); }
+#endif
   bool swapBuffer(wasm::Bytes& other) { return masm.swapBuffer(other); }
 
   void setPrinter(Sprinter* sp) { masm.setPrinter(sp); }

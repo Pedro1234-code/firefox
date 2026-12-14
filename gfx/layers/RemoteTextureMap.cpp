@@ -367,6 +367,11 @@ void RemoteTextureMap::PushTexture(
       gfxCriticalNoteOnce << "Texture pushed during context lost";
     }
 
+#if defined(GECKO_W10M)
+    if (aResourceWrapper && aResourceWrapper->mSharedTexture) {
+      aResourceWrapper->mSharedTexture->mPublishedAt = TimeStamp::Now();
+    }
+#endif
     auto textureData = MakeUnique<TextureDataHolder>(
         aTextureId, aTextureHost, std::move(aTextureData),
         std::move(aResourceWrapper));
@@ -1069,6 +1074,16 @@ void RemoteTextureMap::GetRemoteTexture(
                             << " expected: " << size;
       }
       textureHost = owner->mLatestTextureHost;
+#if defined(GECKO_W10M)
+      if (!owner->mUsingTextureDataHolders.empty()) {
+        const auto& holder = owner->mUsingTextureDataHolders.back();
+        const auto& resource = holder->mResourceWrapper;
+        if (holder->mTextureId == textureId && resource && resource->mSharedTexture) {
+          aTextureHostWrapper->mWebGPUPublished =
+              resource->mSharedTexture->mPublishedAt;
+        }
+      }
+#endif
     }
 
     // Update mRemoteTextureHost

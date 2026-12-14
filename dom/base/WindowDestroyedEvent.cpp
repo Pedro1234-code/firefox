@@ -22,7 +22,133 @@
 #include "nsJSUtils.h"
 #include "xpcpublic.h"
 
+#if defined(GECKO_W10M)
+#  include "mozilla/ClearOnShutdown.h"
+#  include "mozilla/StaticPtr.h"
+#  include "mozilla/Sprintf.h"
+#  include "nsJSEnvironment.h"
+#  include "nsTHashMap.h"
+#endif
+
 namespace mozilla {
+
+#if defined(GECKO_W10M)
+extern "C" void GeckoW10mNote(const char*);
+extern "C" void GeckoW10mGetWasmMemoryLedger(uint64_t*, uint64_t*, uint64_t*,
+                                             uint64_t*, uint64_t*);
+
+namespace {
+// Main thread only. Never keep a window or its JS global alive for cleanup.
+struct WasmWindowState {
+  bool workersPending = false;
+  bool wrappersCleared = false;
+  bool queued = false;
+  uint32_t pendingReleases = 0;
+};
+using WasmWindows = nsTHashMap<nsUint64HashKey, WasmWindowState>;
+StaticAutoPtr<WasmWindows> sWasmWindows;
+
+uint64_t LiveWasmBytes() {
+  uint64_t reserved, committed, live, allocated, freed;
+  GeckoW10mGetWasmMemoryLedger(&reserved, &committed, &live, &allocated, &freed);
+  return committed;
+}
+
+void MaybeCollectWasmWindow(uint64_t aId) {
+  auto entry = sWasmWindows->Lookup(aId);
+  if (!entry || entry.Data().queued || entry.Data().workersPending ||
+      entry.Data().pendingReleases || !entry.Data().wrappersCleared) {
+    return;
+  }
+  entry.Data().queued = true;
+  // UnregisterWorker and the wrapper cleanup runnable may still have local
+  // references. Collect on the next turn, after those stacks have unwound.
+  NS_DispatchToCurrentThread(NS_NewRunnableFunction(
+      "CollectDetachedWasmWindow", [aId] {
+        if (!sWasmWindows ||
+            AppShutdown::IsInOrBeyond(ShutdownPhase::AppShutdownConfirmed)) {
+          return;
+        }
+        // Unregistration precedes ProxyReleaseMainThreadObjects. The last
+        // worker may have queued its release after this runnable.
+        {
+          auto state = sWasmWindows->Lookup(aId);
+          if (!state) {
+            return;
+          }
+          if (state.Data().pendingReleases || state.Data().workersPending) {
+            state.Data().queued = false;
+            return;
+          }
+          state.Remove();
+        }
+        const uint64_t before = LiveWasmBytes();
+        if (before < 512ULL * 1024 * 1024) {
+          return;
+        }
+        nsJSContext::DoLowMemoryGC();
+        char line[160];
+        SprintfLiteral(line, "wasm-memory: window-teardown id=%llu before=%llu after=%llu",
+                       static_cast<unsigned long long>(aId),
+                       static_cast<unsigned long long>(before),
+                       static_cast<unsigned long long>(LiveWasmBytes()));
+        GeckoW10mNote(line);
+      }));
+}
+}  // namespace
+
+extern "C" void GeckoW10mTrackWasmWindow(JSContext* aCx) {
+  if (!NS_IsMainThread() ||
+      AppShutdown::IsInOrBeyond(ShutdownPhase::AppShutdownConfirmed)) {
+    return;
+  }
+  auto* window = xpc::CurrentWindowOrNull(aCx);
+  if (!window || window->IsDying()) {
+    return;
+  }
+  if (!sWasmWindows) {
+    sWasmWindows = new WasmWindows();
+    ClearOnShutdown(&sWasmWindows);
+  }
+  sWasmWindows->LookupOrInsert(window->WindowID());
+}
+
+bool WindowDestroyedEvent::BeginWorkerWindowRelease(uint64_t aId) {
+  MOZ_ASSERT(NS_IsMainThread());
+  if (sWasmWindows) {
+    if (auto entry = sWasmWindows->Lookup(aId)) {
+      ++entry.Data().pendingReleases;
+      return true;
+    }
+  }
+  return false;
+}
+
+void WindowDestroyedEvent::EndWorkerWindowRelease(uint64_t aId) {
+  MOZ_ASSERT(NS_IsMainThread());
+  if (!sWasmWindows) {
+    return;
+  }
+  if (auto entry = sWasmWindows->Lookup(aId)) {
+    MOZ_ASSERT(entry.Data().pendingReleases);
+    --entry.Data().pendingReleases;
+  }
+  MaybeCollectWasmWindow(aId);
+}
+
+void WindowDestroyedEvent::SetWasmWorkersPending(uint64_t aId, bool aPending) {
+  MOZ_ASSERT(NS_IsMainThread());
+  if (!sWasmWindows) {
+    return;
+  }
+  if (auto entry = sWasmWindows->Lookup(aId)) {
+    entry.Data().workersPending = aPending;
+  }
+  if (!aPending) {
+    MaybeCollectWasmWindow(aId);
+  }
+}
+#endif
 
 struct BrowserCompartmentMatcher : public js::CompartmentFilter {
   bool match(JS::Compartment* aC) const override {
@@ -91,6 +217,12 @@ WindowDestroyedEvent::Run() {
         mPhase = Phase::Nuking;
 
         nsCOMPtr<nsIRunnable> copy(this);
+#if defined(GECKO_W10M)
+        // A replacement document can run its loader before the idle queue.
+        if (mIsInnerWindow && sWasmWindows && sWasmWindows->Contains(mID)) {
+          return NS_DispatchToCurrentThread(copy.forget());
+        }
+#endif
         NS_DispatchToCurrentThreadQueue(copy.forget(), 1000,
                                         EventQueuePriority::Idle);
       }
@@ -139,6 +271,14 @@ WindowDestroyedEvent::Run() {
           }
         }
       }
+#if defined(GECKO_W10M)
+      if (mIsInnerWindow && sWasmWindows) {
+        if (auto entry = sWasmWindows->Lookup(mID)) {
+          entry.Data().wrappersCleared = true;
+        }
+        MaybeCollectWasmWindow(mID);
+      }
+#endif
     } break;
   }
 

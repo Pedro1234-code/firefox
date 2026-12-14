@@ -71,8 +71,48 @@ document.addEventListener(
         shellContext = null;
         gContextMenu = null;
       };
+      const wineURL = "https://developer.puter.com/labs/wine-web/";
+      let wineLaunchStarted = false;
+      let wineWindowClosed = false;
+      const wineLaunch = async (subject, topic, path) => {
+        if (subject?.QueryInterface(Ci.nsISupportsString).data !== shellWindowId ||
+            wineLaunchStarted || !/\.exe$/i.test(path)) return;
+        wineLaunchStarted = true;
+        const browser = gBrowser.selectedBrowser;
+        let file;
+        let wineDocument;
+        try {
+          // Native window readiness can precede the site and its launcher.
+          for (let attempt = 0; attempt < 140 && !wineWindowClosed; ++attempt) {
+            const global = browser.browsingContext?.currentWindowGlobal;
+            if (gBrowser.selectedBrowser !== browser ||
+                (wineDocument && global !== wineDocument)) break;
+            if (global?.documentURI?.spec === wineURL) {
+              wineDocument = global;
+              file ??= await File.createFromFileName(path);
+              if (wineWindowClosed) return;
+              if (gBrowser.selectedBrowser !== browser ||
+                  browser.browsingContext?.currentWindowGlobal !== global) break;
+              const result = await global.getActor("ContextMenu").sendQuery(
+                "DesktopMode:LaunchWineExecutable", { file }
+              );
+              if (result !== 0) {
+                if (!wineWindowClosed) sendManagedCommand(result);
+                return;
+              }
+            }
+            await new Promise(resolve => setTimeout(resolve, 250));
+          }
+        } catch {
+          // Do not report the local path to the page or general browser logs.
+        }
+        if (!wineWindowClosed) sendManagedCommand(203);
+      };
+      Services.obs.addObserver(wineLaunch, "gecko-w10m-managed-wine-launch");
       Services.obs.addObserver(actionObserver, "gecko-w10m-managed-context-action");
       window.addEventListener("unload", () => {
+        wineWindowClosed = true;
+        Services.obs.removeObserver(wineLaunch, "gecko-w10m-managed-wine-launch");
         Services.obs.removeObserver(actionObserver, "gecko-w10m-managed-context-action");
         shellContext = null;
       }, { once: true });

@@ -23,9 +23,21 @@ extern "C" {
 #[cfg(windows)]
 static GECKO_W10M_TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
+#[inline]
+pub(crate) fn gecko_w10m_trace_enabled() -> bool {
+    #[cfg(windows)]
+    {
+        *GECKO_W10M_TRACE.get_or_init(|| {
+            std::env::var_os("GECKO_W10M_WR_TRACE").map_or(false, |v| !v.is_empty())
+        })
+    }
+    #[cfg(not(windows))]
+    { false }
+}
+
 #[cfg(windows)]
 pub fn gecko_w10m_note(text: &str) {
-    if !*GECKO_W10M_TRACE.get_or_init(|| std::env::var_os("GECKO_W10M_WR_TRACE").is_some()) {
+    if !gecko_w10m_trace_enabled() {
         return;
     }
     if let Ok(c) = std::ffi::CString::new(text) {
@@ -53,6 +65,9 @@ static GECKO_W10M_TARGETS: std::sync::atomic::AtomicU32 = std::sync::atomic::Ato
 static GECKO_W10M_UPLOADS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static GECKO_W10M_LINKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 fn gecko_w10m_count(counter: &std::sync::atomic::AtomicU32, first: u32) -> Option<u32> {
+    if !gecko_w10m_trace_enabled() {
+        return None;
+    }
     let n = counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     GECKO_W10M_PULSE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if n <= first || n % 100 == 0 { Some(n) } else { None }
@@ -82,6 +97,9 @@ pub extern "C" fn gecko_w10m_wr_thread_rust() -> u32 {
     GECKO_W10M_WR_TID.load(std::sync::atomic::Ordering::Relaxed)
 }
 fn gecko_w10m_where(stage: u32) {
+    if !gecko_w10m_trace_enabled() {
+        return;
+    }
     #[cfg(windows)]
     {
         if GECKO_W10M_WR_TID.load(std::sync::atomic::Ordering::Relaxed) == 0 {
@@ -2312,7 +2330,7 @@ impl Device {
     pub fn begin_frame(&mut self) -> GpuFrameId {
         debug_assert!(!self.inside_frame);
         self.inside_frame = true;
-        {
+        if gecko_w10m_trace_enabled() {
             let frame = GECKO_W10M_FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             if gecko_w10m_frame_noted(frame) {
                 gecko_w10m_note(&format!("wr: device frame {} begins", frame));
@@ -2582,10 +2600,13 @@ impl Device {
         assert!(!program.is_initialized());
         let mut build_program = true;
         let info = &program.source_info;
-        let gecko_w10m_link_started = std::time::Instant::now();
-        let gecko_w10m_link_n = GECKO_W10M_LINKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        gecko_w10m_where(2);
-        gecko_w10m_note(&format!("wr: link {} -- {} begins", gecko_w10m_link_n, info.full_name()));
+        let link_trace = gecko_w10m_trace_enabled().then(|| {
+            let started = std::time::Instant::now();
+            let n = GECKO_W10M_LINKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            gecko_w10m_where(2);
+            gecko_w10m_note(&format!("wr: link {} -- {} begins", n, info.full_name()));
+            (n, started)
+        });
 
         // See if we hit the binary shader cache
         if let Some(ref cached_programs) = self.cached_programs {
@@ -2622,11 +2643,13 @@ impl Device {
             }
         }
 
-        gecko_w10m_note(&format!(
-            "wr: link {} -- {}: {}",
-            gecko_w10m_link_n, info.full_name(),
-            if build_program { "compiling from source" } else { "loaded from a program binary" }
-        ));
+        if let Some((gecko_w10m_link_n, _)) = link_trace {
+            gecko_w10m_note(&format!(
+                "wr: link {} -- {}: {}",
+                gecko_w10m_link_n, info.full_name(),
+                if build_program { "compiling from source" } else { "loaded from a program binary" }
+            ));
+        }
         // If not, we need to do a normal compile + link pass.
         if build_program {
             // Compile the vertex shader
@@ -2675,11 +2698,13 @@ impl Device {
 
             // Link!
             self.gl.link_program(program.id);
-            gecko_w10m_note(&format!(
-                "wr: link {} -- {} linked in {} ms",
-                gecko_w10m_link_n, info.full_name(),
-                gecko_w10m_link_started.elapsed().as_millis()
-            ));
+            if let Some((gecko_w10m_link_n, gecko_w10m_link_started)) = link_trace {
+                gecko_w10m_note(&format!(
+                    "wr: link {} -- {} linked in {} ms",
+                    gecko_w10m_link_n, info.full_name(),
+                    gecko_w10m_link_started.elapsed().as_millis()
+                ));
+            }
             gecko_w10m_where(0);
 
             // GL recommends detaching and deleting shaders once the link
@@ -2720,10 +2745,12 @@ impl Device {
         program.is_initialized = true;
         program.u_transform = self.gl.get_uniform_location(program.id, "uTransform");
         program.u_texture_size = self.gl.get_uniform_location(program.id, "uTextureSize");
-        gecko_w10m_note(&format!(
-            "wr: link {} -- {}: uTransform at {}, uTextureSize at {}",
-            gecko_w10m_link_n, info.full_name(), program.u_transform, program.u_texture_size
-        ));
+        if let Some((gecko_w10m_link_n, _)) = link_trace {
+            gecko_w10m_note(&format!(
+                "wr: link {} -- {}: uTransform at {}, uTextureSize at {}",
+                gecko_w10m_link_n, info.full_name(), program.u_transform, program.u_texture_size
+            ));
+        }
 
         Ok(())
     }
@@ -2770,7 +2797,7 @@ impl Device {
             height = height.min(self.max_texture_size);
         }
 
-        {
+        if gecko_w10m_trace_enabled() {
             let n = GECKO_W10M_TEXTURES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             if n <= 40 || n % 50 == 0 {
                 gecko_w10m_note(&format!(
@@ -3301,10 +3328,12 @@ impl Device {
         // -1 is to be ignored, so ignore it here, as set_shader_texture_size
         // already does for its own uniform.
         if program.u_transform == -1 {
-            gecko_w10m_note(&format!(
-                "wr: {} has no uTransform location -- not setting it",
-                program.source_info.full_name()
-            ));
+            if gecko_w10m_trace_enabled() {
+                gecko_w10m_note(&format!(
+                    "wr: {} has no uTransform location -- not setting it",
+                    program.source_info.full_name()
+                ));
+            }
             return;
         }
         self.gl
@@ -3874,7 +3903,7 @@ impl Device {
         if let Some(n) = noted {
             gecko_w10m_note(&format!("wr: draw {} -- {:?}, {} indices", n, self.bound_program_name, index_count));
         }
-        let started = std::time::Instant::now();
+        let started = noted.map(|_| std::time::Instant::now());
         gecko_w10m_where(1);
         self.gl.draw_elements(
             gl::TRIANGLES,
@@ -3883,7 +3912,7 @@ impl Device {
             0,
         );
         gecko_w10m_where(0);
-        if let Some(n) = noted {
+        if let (Some(n), Some(started)) = (noted, started) {
             gecko_w10m_note(&format!("wr: draw {} returned in {} ms", n, started.elapsed().as_millis()));
         }
     }
@@ -3907,7 +3936,7 @@ impl Device {
         if let Some(n) = noted {
             gecko_w10m_note(&format!("wr: draw {} -- {:?}, {} indices x {} instances", n, self.bound_program_name, index_count, instance_count));
         }
-        let started = std::time::Instant::now();
+        let started = noted.map(|_| std::time::Instant::now());
         gecko_w10m_where(1);
         self.gl.draw_elements_instanced(
             gl::TRIANGLES,
@@ -3917,7 +3946,7 @@ impl Device {
             instance_count,
         );
         gecko_w10m_where(0);
-        if let Some(n) = noted {
+        if let (Some(n), Some(started)) = (noted, started) {
             gecko_w10m_note(&format!("wr: draw {} returned in {} ms", n, started.elapsed().as_millis()));
         }
     }
@@ -3949,7 +3978,7 @@ impl Device {
                 n, self.bound_program_name, index_count, instance_count, base_instance
             ));
         }
-        let started = std::time::Instant::now();
+        let started = noted.map(|_| std::time::Instant::now());
         gecko_w10m_where(1);
         self.gl.draw_elements_instanced_base_instance(
             gl::TRIANGLES,
@@ -3960,7 +3989,7 @@ impl Device {
             base_instance,
         );
         gecko_w10m_where(0);
-        if let Some(n) = noted {
+        if let (Some(n), Some(started)) = (noted, started) {
             gecko_w10m_note(&format!("wr: draw {} returned in {} ms", n, started.elapsed().as_millis()));
         }
     }
@@ -3968,7 +3997,7 @@ impl Device {
     pub fn end_frame(&mut self) {
         self.reset_draw_target();
         self.reset_read_target();
-        {
+        if gecko_w10m_trace_enabled() {
             let frame = GECKO_W10M_FRAMES.load(std::sync::atomic::Ordering::Relaxed);
             if gecko_w10m_frame_noted(frame) {
                 gecko_w10m_note(&format!(

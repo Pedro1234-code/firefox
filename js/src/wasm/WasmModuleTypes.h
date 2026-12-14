@@ -762,6 +762,11 @@ struct DataSegment : AtomicRefCounted<DataSegment> {
     MOZ_ASSERT(bytes.length() == 0);
     BytecodeSpan span =
         bytecode.getSpan(BytecodeRange(src.bytecodeOffset, src.length));
+#if defined(GECKO_W10M) && defined(JS_CODEGEN_X64)
+    if (span.size() >= 64 * 1024 && !bytes.initCapacity(span.size())) {
+      return false;
+    }
+#endif
     return bytes.append(span.data(), span.size());
   }
 

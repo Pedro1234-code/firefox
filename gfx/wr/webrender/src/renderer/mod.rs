@@ -3974,7 +3974,9 @@ impl Renderer {
             frame.has_been_rendered = true;
             return;
         }
-        crate::device::gecko_w10m_note(&format!("wr: draw_frame -- {} passes, device size {:?}", frame.passes.len(), device_size));
+        if crate::device::gecko_w10m_trace_enabled() {
+            crate::device::gecko_w10m_note(&format!("wr: draw_frame -- {} passes, device size {:?}", frame.passes.len(), device_size));
+        }
 
         {
             let _gm = self.gpu_profiler.start_marker("gpu buffer update");
@@ -4020,7 +4022,7 @@ impl Renderer {
                 results,
             )
         });
-        if device_size.is_some() {
+        if device_size.is_some() && crate::device::gecko_w10m_trace_enabled() {
             gecko_w10m_composite_stats(&frame.composite_state);
         }
 
@@ -4075,7 +4077,7 @@ impl Renderer {
         }
 
         for (_pass_index, pass) in frame.passes.iter_mut().enumerate() {
-            {
+            if crate::device::gecko_w10m_trace_enabled() {
                 static PASSES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
                 let n = PASSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                 if n <= 60 {

@@ -3,6 +3,9 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 #include "RuntimeService.h"
+#if defined(GECKO_W10M)
+#  include "WindowDestroyedEvent.h"
+#endif
 
 #include <algorithm>
 
@@ -1423,6 +1426,11 @@ void RuntimeService::UnregisterWorker(WorkerPrivate& aWorkerPrivate) {
       MOZ_ALWAYS_TRUE(entry.Data()->RemoveElement(&aWorkerPrivate));
       if (entry.Data()->IsEmpty()) {
         entry.Remove();
+#if defined(GECKO_W10M)
+        if (window) {
+          WindowDestroyedEvent::SetWasmWorkersPending(window->WindowID(), false);
+        }
+#endif
       }
     } else {
       MOZ_ASSERT_UNREACHABLE("window is not in mWindowMap");
@@ -1950,6 +1958,11 @@ nsTArray<WorkerPrivate*> RuntimeService::GetWorkersForWindow(
 void RuntimeService::CancelWorkersForWindow(const nsPIDOMWindowInner& aWindow) {
   AssertIsOnMainThread();
 
+#if defined(GECKO_W10M)
+  if (mWindowMap.Contains(&aWindow)) {
+    WindowDestroyedEvent::SetWasmWorkersPending(aWindow.WindowID(), true);
+  }
+#endif
   for (WorkerPrivate* const worker : GetWorkersForWindow(aWindow)) {
     MOZ_ASSERT(!worker->IsSharedWorker());
     worker->Cancel();

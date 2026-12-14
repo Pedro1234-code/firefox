@@ -103,6 +103,24 @@ class SwapChain11 final : public SwapChainD3D
     unsigned mSourceSizeNotes = 0;
     void traceCommand(const char *stage, HRESULT result = S_OK, bool resources = false);
     void probeProgress(const char *stage);
+    void sampleDisplayPacing(UINT interval);
+    struct DisplayPacing
+    {
+        ULONGLONG next = 0;
+        ULONGLONG last = 0;
+        UINT count = 0;
+        UINT refresh = 0;
+        UINT samples = 0;
+        UINT one = 0;
+        UINT two = 0;
+        UINT more = 0;
+        UINT repeated = 0;
+        UINT unknown = 0;
+        UINT longShort = 0;
+        bool previousLong = false;
+        bool valid = false;
+        bool disabled = false;
+    } mDisplayPacing;
     unsigned mDiagnosticId = 0;
     unsigned mDiagnosticFrame = 0;
     bool mDiagnosticLost = false;

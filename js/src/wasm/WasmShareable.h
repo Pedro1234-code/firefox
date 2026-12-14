@@ -85,6 +85,21 @@ struct ShareableVector
       return nullptr;
     }
 
+#if defined(GECKO_W10M) && defined(JS_CODEGEN_X64)
+    // Immutable bytecode is not appended to again. Allocate exactly once,
+    // including when lazy tiering keeps the code alive with the module.
+    if constexpr (MinInlineCapacity == 0 && sizeof(T) == 1) {
+      if (span.size() >= 64 * 1024) {
+        if (!vector->vector.initCapacity(span.size())) {
+          js_free(vector);
+          return nullptr;
+        }
+        vector->vector.infallibleAppend(span.data(), span.size());
+        return vector;
+      }
+    }
+#endif
+
     // If we succeed in allocating the vector but fail to append something to
     // it, we need to delete this vector before returning.
     if (!vector->append(span.data(), span.size())) {

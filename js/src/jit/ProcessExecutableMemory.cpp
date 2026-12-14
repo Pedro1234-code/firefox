@@ -949,6 +949,13 @@ void* ProcessExecutableMemory::allocate(size_t bytes,
       bool available = true;
       for (size_t j = 0; j < numPages; j++) {
         if (pages_.contains(page + j)) {
+#if defined(GECKO_W10M) && defined(JS_CODEGEN_X64)
+          // All candidate runs starting between page and page + j include
+          // this occupied page. Skip those starts under the same lock. The
+          // increments below advance past the occupied page itself.
+          page += j;
+          i += j;
+#endif
           available = false;
           break;
         }
@@ -976,9 +983,15 @@ void* ProcessExecutableMemory::allocate(size_t bytes,
       p = base_ + page * ExecutableCodePageSize;
       break;
     }
-    if (!p) {
-      return nullptr;
-    }
+  }
+
+  if (!p) {
+#if defined(GECKO_W10M) && defined(JS_CODEGEN_X64)
+    // Total free space passed the budget check but no contiguous run fit.
+    // Report after unlocking: memory diagnostics can themselves allocate.
+    GeckoW10mAllocationFailure("jit-fragmented", bytes, 0);
+#endif
+    return nullptr;
   }
 
   // Commit the pages after releasing the lock.

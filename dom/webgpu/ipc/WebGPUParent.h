@@ -9,6 +9,7 @@
 
 #include "WebGPUTypes.h"
 #include "base/timer.h"
+#include "mozilla/TimeStamp.h"
 #include "mozilla/WeakPtr.h"
 #include "mozilla/ipc/SharedMemoryHandle.h"
 #include "mozilla/webgpu/ExternalTexture.h"
@@ -196,6 +197,11 @@ class WebGPUParent final : public PWebGPUParent, public SupportsWeakPtr {
   static Maybe<ffi::WGPUFfiLUID> GetCompositorDeviceLuid();
 #endif
 
+#if defined(GECKO_W10M)
+  enum class WaitKind { Map, WorkDone };
+  TimeStamp BeginWait(WaitKind aKind);
+#endif
+
   struct MapRequest {
     WeakPtr<WebGPUParent> mParent;
     ffi::WGPUDeviceId mDeviceId;
@@ -203,6 +209,9 @@ class WebGPUParent final : public PWebGPUParent, public SupportsWeakPtr {
     ffi::WGPUHostMap mHostMap;
     uint64_t mOffset;
     uint64_t mSize;
+#if defined(GECKO_W10M)
+    TimeStamp mStarted{};
+#endif
   };
 
   static void MapCallback(/* std::unique_ptr<MapRequest> */ uint8_t* aUserData,
@@ -211,6 +220,9 @@ class WebGPUParent final : public PWebGPUParent, public SupportsWeakPtr {
   struct OnSubmittedWorkDoneRequest {
     WeakPtr<WebGPUParent> mParent;
     ffi::WGPUDeviceId mQueueId;
+#if defined(GECKO_W10M)
+    TimeStamp mStarted{};
+#endif
   };
 
   static void OnSubmittedWorkDoneCallback(
@@ -233,6 +245,25 @@ class WebGPUParent final : public PWebGPUParent, public SupportsWeakPtr {
 
   virtual ~WebGPUParent();
   void MaintainDevices();
+#if defined(GECKO_W10M)
+  struct WaitStats {
+    uint32_t mPending = 0;
+    uint32_t mCompleted = 0;
+    uint32_t mErrors = 0;
+    double mTotalMs = 0;
+    double mMaxMs = 0;
+    TimeStamp mLastProgress;
+    TimeStamp mLastLog;
+  };
+  WaitStats mMapWaits;
+  WaitStats mWorkWaits;
+  bool HasPendingWaits() const {
+    return mMapWaits.mPending || mWorkWaits.mPending;
+  }
+  void SetPollInterval(uint64_t aMilliseconds);
+  void FinishWait(WaitKind aKind, TimeStamp aStarted, bool aFailed);
+  void LogWaits(WaitKind aKind, TimeStamp aNow, bool aClosing = false);
+#endif
   void LoseDevice(const RawId aDeviceId, dom::GPUDeviceLostReason aReason,
                   const nsACString& aMessage);
 

@@ -81,6 +81,7 @@ std::atomic<int> sPanelScaleY{1000};
 // read against each other.
 std::atomic<void (*)(const char *)> sLogger{nullptr};
 std::atomic<int> sMode{0};
+std::atomic<uint64_t> sNextPanelBindingId{0};
 
 void Note(const char *text)
 {
@@ -215,6 +216,13 @@ extern "C" __declspec(dllexport) void angle_uwp_set_logger(void (*logger)(const 
 namespace rx
 {
 
+bool AngleUwpTraceEnabled()
+{
+    static const bool enabled =
+        ::GetEnvironmentVariableW(L"GECKO_W10M_WR_TRACE", nullptr, 0) != 0;
+    return enabled;
+}
+
 int AngleUwpMode()
 {
     return sMode.load();
@@ -298,6 +306,19 @@ NativeWindow11WinRT::NativeWindow11WinRT(EGLNativeWindowType window, bool hasAlp
 
 NativeWindow11WinRT::~NativeWindow11WinRT()
 {
+    if (mPanelHasSwapChain)
+    {
+        // XAML retains the chain and the underlying D3D device independently
+        // of ANGLE. Drop that reference before Gecko recreates a lost device.
+        const HRESULT result = setPanelSwapChain(nullptr, true);
+        if (FAILED(result))
+        {
+            char note[112];
+            snprintf(note, sizeof(note), "angle: panel detach during surface destruction failed: 0x%08lx",
+                     static_cast<unsigned long>(result));
+            Note(note);
+        }
+    }
     SafeRelease(mPanel);
     SafeRelease(mDispatcher);
 }
@@ -387,15 +408,58 @@ bool NativeWindow11WinRT::isIconic() const
     return false;
 }
 
-HRESULT NativeWindow11WinRT::detachSwapChainForResize()
+HRESULT NativeWindow11WinRT::setPanelSwapChain(IDXGISwapChain *swapChain, bool destroying)
 {
     if (!mPanel || !mDispatcher)
     {
         return E_INVALIDARG;
     }
     ISwapChainPanelNative *panel = mPanel;
+    if (!mPanelBindingId)
+    {
+        mPanelBindingId = ++sNextPanelBindingId;
+    }
+    const uint64_t bindingId = mPanelBindingId;
     const HRESULT result = RunOnUIThread(
-        [panel]() -> HRESULT { return panel->SetSwapChain(nullptr); }, mDispatcher);
+        [bindingId, panel, swapChain, destroying]() -> HRESULT {
+            // All changes for a panel run on its dispatcher. An old EGL
+            // surface can be destroyed after its replacement was attached.
+            static thread_local std::unordered_map<ISwapChainPanelNative *, uint64_t> owners;
+            auto owner = owners.find(panel);
+            if (!swapChain && (owner == owners.end() || owner->second != bindingId))
+            {
+                return S_FALSE;
+            }
+            const HRESULT hr = panel->SetSwapChain(swapChain);
+            if (SUCCEEDED(hr))
+            {
+                if (swapChain)
+                {
+                    owners[panel] = bindingId;
+                }
+                else
+                {
+                    owners.erase(owner);
+                }
+            }
+            else if (destroying)
+            {
+                // Teardown may outlive the dispatcher or panel. Never leave
+                // a destroyed owner in the registry for a later attachment.
+                owners.erase(owner);
+            }
+            return hr;
+        }, mDispatcher);
+    if (SUCCEEDED(result))
+    {
+        mPanelHasSwapChain = swapChain != nullptr;
+    }
+    return result;
+}
+
+HRESULT NativeWindow11WinRT::detachSwapChainForResize()
+{
+    const HRESULT result = setPanelSwapChain(nullptr);
     char note[112];
     snprintf(note, sizeof(note), "angle: diag: panel detached for resize -> 0x%08lx",
              static_cast<unsigned long>(result));
@@ -405,13 +469,11 @@ HRESULT NativeWindow11WinRT::detachSwapChainForResize()
 
 HRESULT NativeWindow11WinRT::onSwapChainResized(IDXGISwapChain *swapChain)
 {
-    if (!mPanel || !mDispatcher || !swapChain)
+    if (!swapChain)
     {
         return E_INVALIDARG;
     }
-    ISwapChainPanelNative *panel = mPanel;
-    const HRESULT result = RunOnUIThread(
-        [panel, swapChain]() -> HRESULT { return panel->SetSwapChain(swapChain); }, mDispatcher);
+    const HRESULT result = setPanelSwapChain(swapChain);
     char note[112];
     snprintf(note, sizeof(note), "angle: resized swap chain rebound to panel -> 0x%08lx",
              static_cast<unsigned long>(result));
@@ -526,10 +588,7 @@ HRESULT NativeWindow11WinRT::createSwapChain(ID3D11Device *device,
         return S_OK;
     }
 
-    ISwapChainPanelNative *panel = mPanel;
-    result                       = RunOnUIThread(
-        [panel, swapChain1]() -> HRESULT { return panel->SetSwapChain(swapChain1); },
-        mDispatcher);
+    result = setPanelSwapChain(swapChain1);
     if (FAILED(result))
     {
         char note[128];

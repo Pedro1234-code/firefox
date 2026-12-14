@@ -6,6 +6,9 @@
 #define SharedTexture_H_
 
 #include "mozilla/gfx/Point.h"
+#if defined(GECKO_W10M)
+#  include "mozilla/TimeStamp.h"
+#endif
 #include "mozilla/layers/LayersSurfaces.h"
 #include "mozilla/webgpu/WebGPUTypes.h"
 #include "mozilla/webgpu/ffi/wgpu.h"
@@ -52,6 +55,10 @@ class SharedTexture {
 
   gfx::IntSize GetSize() { return gfx::IntSize(mWidth, mHeight); }
 
+#if defined(GECKO_W10M)
+  // Read and written under RemoteTextureMap's monitor on each reuse.
+  TimeStamp mPublishedAt;
+#endif
   void SetSubmissionIndex(uint64_t aSubmissionIndex);
   uint64_t GetSubmissionIndex() const { return mSubmissionIndex; }
 

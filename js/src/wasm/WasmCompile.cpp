@@ -16,6 +16,11 @@
 
 #include "wasm/WasmCompile.h"
 
+#if defined(GECKO_W10M) && defined(JS_CODEGEN_X64) && defined(XP_WIN)
+#  include "mozilla/Sprintf.h"
+extern "C" void GeckoW10mNote(const char* text);
+#endif
+
 #include <algorithm>
 #include <cstdint>
 
@@ -47,6 +52,34 @@
 using namespace js;
 using namespace js::jit;
 using namespace js::wasm;
+
+#if defined(GECKO_W10M) && defined(JS_CODEGEN_X64) && defined(XP_WIN)
+namespace {
+class AutoWasmCompileTrace {
+  const char* path_;
+  size_t size_;
+  const char* result_ = "failed-init";
+
+  void note(const char* phase) const {
+    if (size_ >= LargeWasmCompilationThreshold) {
+      char message[128];
+      SprintfLiteral(message, "wasm: %s compile %s code=%u", path_, phase,
+                     unsigned(size_));
+      GeckoW10mNote(message);
+    }
+  }
+
+ public:
+  AutoWasmCompileTrace(const char* path, size_t size)
+      : path_(path), size_(size) {
+    note("begin");
+  }
+  void decoding() { result_ = "failed-decode-or-batch"; }
+  void finished(bool ok) { result_ = ok ? "success" : "failed-finish"; }
+  ~AutoWasmCompileTrace() { note(result_); }
+};
+}  // namespace
+#endif
 
 using mozilla::Atomic;
 
@@ -985,11 +1018,18 @@ SharedModule wasm::CompileModule(const CompileArgs& args,
     return nullptr;
   }
 
+#if defined(GECKO_W10M) && defined(JS_CODEGEN_X64) && defined(XP_WIN)
+  AutoWasmCompileTrace trace("buffer", moduleMeta->codeMeta->codeSectionSize());
+#endif
+
   ModuleGenerator mg(*moduleMeta->codeMeta, compilerEnv,
                      compilerEnv.initialState(), nullptr, error, warnings);
   if (!mg.initializeCompleteTier()) {
     return nullptr;
   }
+#if defined(GECKO_W10M) && defined(JS_CODEGEN_X64) && defined(XP_WIN)
+  trace.decoding();
+#endif
 
   // If our bytecode has a code section, then we must switch decoders for
   // these section.
@@ -1036,7 +1076,11 @@ SharedModule wasm::CompileModule(const CompileArgs& args,
     MOZ_RELEASE_ASSERT(envDecoder.done());
   }
 
-  return mg.finishModule(bytecode, *moduleMeta, listener);
+  SharedModule result = mg.finishModule(bytecode, *moduleMeta, listener);
+#if defined(GECKO_W10M) && defined(JS_CODEGEN_X64) && defined(XP_WIN)
+  trace.finished(!!result);
+#endif
+  return result;
 }
 
 #ifdef ENABLE_WASM_COMPONENTS
@@ -1221,11 +1265,18 @@ SharedModule wasm::CompileStreaming(
     return nullptr;
   }
 
+#if defined(GECKO_W10M) && defined(JS_CODEGEN_X64) && defined(XP_WIN)
+  AutoWasmCompileTrace trace("streaming", codeMeta.codeSectionSize());
+#endif
+
   ModuleGenerator mg(codeMeta, compilerEnv, compilerEnv.initialState(),
                      &cancelled, error, warnings);
   if (!mg.initializeCompleteTier()) {
     return nullptr;
   }
+#if defined(GECKO_W10M) && defined(JS_CODEGEN_X64) && defined(XP_WIN)
+  trace.decoding();
+#endif
 
   {
     StreamingDecoder d(codeMeta, codeBytes.vector, codeBytesEnd, cancelled,
@@ -1263,8 +1314,13 @@ SharedModule wasm::CompileStreaming(
   }
 
   BytecodeBuffer bytecodeBuffer(&envBytes, &codeBytes, &tailBytes);
-  return mg.finishModule(BytecodeBufferOrSource(std::move(bytecodeBuffer)),
-                         *moduleMeta, streamEnd.completeTier2Listener);
+  SharedModule result = mg.finishModule(
+      BytecodeBufferOrSource(std::move(bytecodeBuffer)), *moduleMeta,
+      streamEnd.completeTier2Listener);
+#if defined(GECKO_W10M) && defined(JS_CODEGEN_X64) && defined(XP_WIN)
+  trace.finished(!!result);
+#endif
+  return result;
 }
 
 class DumpIonModuleGenerator {

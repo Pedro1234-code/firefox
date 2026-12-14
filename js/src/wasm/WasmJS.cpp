@@ -5575,17 +5575,32 @@ class CompileStreamTask : public PromiseHelperTask, public JS::StreamConsumer {
   bool consumeChunkImpl(const uint8_t* begin, size_t length) {
     switch (streamState_.lock().get()) {
       case Env: {
-        if (!envBytes_->append(begin, length)) {
+        size_t prefixLength = length;
+#if defined(GECKO_W10M) && defined(JS_CODEGEN_X64)
+        // A response backed by a Blob can deliver the entire module at once.
+        // Scan that first chunk in place instead of copying code into Env
+        // only to immediately shrink it and copy the same code again.
+        bool found = envBytes_->empty() && length >= 64 * 1024 &&
+                     StartsCodeSection(begin, begin + length, &codeSection_);
+        if (found) {
+          prefixLength = codeSection_.start;
+        }
+#else
+        constexpr bool found = false;
+#endif
+        if (!envBytes_->append(begin, prefixLength)) {
           return rejectAndDestroyBeforeHelperThreadStarted(StreamOOMCode);
         }
 
-        if (!StartsCodeSection(envBytes_->begin(), envBytes_->end(),
-                               &codeSection_)) {
+        if (!found && !StartsCodeSection(envBytes_->begin(), envBytes_->end(),
+                                         &codeSection_)) {
           return true;
         }
 
-        uint32_t extraBytes = envBytes_->length() - codeSection_.start;
-        if (extraBytes) {
+        const size_t overflow = envBytes_->length() - codeSection_.start;
+        const size_t extraBytes = length - prefixLength + overflow;
+        MOZ_ASSERT(extraBytes <= length);
+        if (overflow) {
           envBytes_->shrinkTo(codeSection_.start);
         }
 
@@ -5593,6 +5608,17 @@ class CompileStreamTask : public PromiseHelperTask, public JS::StreamConsumer {
           return rejectAndDestroyBeforeHelperThreadStarted(StreamOOMCode);
         }
 
+#if defined(GECKO_W10M) && defined(JS_CODEGEN_X64)
+        // No reader has seen Env yet. Trim oversized buffers from split
+        // responses before allocating the fixed-length code section.
+        if (envBytes_->vector.capacity() - envBytes_->length() >= 1024 * 1024) {
+          (void)envBytes_->vector.shrinkStorageToFit();
+        }
+        if (codeSection_.size() >= 64 * 1024 &&
+            !codeBytes_->vector.initCapacity(codeSection_.size())) {
+          return rejectAndDestroyBeforeHelperThreadStarted(StreamOOMCode);
+        }
+#endif
         if (!codeBytes_->vector.resize(codeSection_.size())) {
           return rejectAndDestroyBeforeHelperThreadStarted(StreamOOMCode);
         }
@@ -5729,10 +5755,23 @@ class CompileStreamTask : public PromiseHelperTask, public JS::StreamConsumer {
     // back to its JS thread to call resolve() and then be destroyed. We
     // can't let this happen until the stream has been closed lest
     // consumeChunk() or streamEnd() be called on a dead object.
-    auto streamState = streamState_.lock();
-    while (streamState != Closed) {
-      streamState.wait(/* stream closed */);
+    {
+      auto streamState = streamState_.lock();
+      while (streamState != Closed) {
+        streamState.wait(/* stream closed */);
+      }
     }
+#if defined(GECKO_W10M) && defined(JS_CODEGEN_X64) && defined(XP_WIN)
+    // The producer has closed and CompileStreaming has joined its workers.
+    // Release the input here, before waiting for the JS thread to handle the
+    // promise. Lazy tiering and debugging retain their own SharedBytes.
+    exclusiveStreamEnd_.lock()->tailBytes = nullptr;
+    exclusiveCodeBytesEnd_.lock().get() = nullptr;
+    codeBytesEnd_ = nullptr;
+    envBytes_ = nullptr;
+    codeBytes_ = nullptr;
+    tailBytes_ = nullptr;
+#endif
   }
 
   // Called on a JS thread after streaming compilation completes/errors:

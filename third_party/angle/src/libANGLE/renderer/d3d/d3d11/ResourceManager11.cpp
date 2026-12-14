@@ -21,6 +21,7 @@
 namespace rx
 {
 void AngleUwpNote(const char *text);
+bool AngleUwpTraceEnabled();
 }
 static void GeckoW10mAngleStep(const char *type, uint64_t before, uint64_t after)
 {
@@ -560,8 +561,12 @@ angle::Result ResourceManager11::allocate(d3d::Context *context,
     }
 
     ASSERT(resource);
-    GeckoW10mAngleBig(desc, ComputeMemoryUsage(desc));
-    incrResource(GetResourceTypeFromD3D11<T>(), ComputeMemoryUsage(desc));
+    const auto bytes = ComputeMemoryUsage(desc);
+    if (AngleUwpTraceEnabled())
+    {
+        GeckoW10mAngleBig(desc, bytes);
+    }
+    incrResource(GetResourceTypeFromD3D11<T>(), bytes);
     *resourceOut = std::move(Resource11<T>(resource, this));
     return angle::Result::Continue;
 }
@@ -573,7 +578,8 @@ void ResourceManager11::incrResource(ResourceType resourceType, uint64_t memoryS
     mAllocatedResourceCounts[typeIndex]++;
     const uint64_t before = mAllocatedResourceDeviceMemory[typeIndex];
     mAllocatedResourceDeviceMemory[typeIndex] += memorySize;
-    if (resourceType == ResourceType::Texture2D || resourceType == ResourceType::Buffer)
+    if (AngleUwpTraceEnabled() &&
+        (resourceType == ResourceType::Texture2D || resourceType == ResourceType::Buffer))
     {
         GeckoW10mAngleStep(resourceType == ResourceType::Texture2D ? "textures" : "buffers",
                          before, mAllocatedResourceDeviceMemory[typeIndex]);
@@ -593,7 +599,8 @@ void ResourceManager11::decrResource(ResourceType resourceType, uint64_t memoryS
     ASSERT(mAllocatedResourceDeviceMemory[typeIndex] >= memorySize);
     const uint64_t before = mAllocatedResourceDeviceMemory[typeIndex];
     mAllocatedResourceDeviceMemory[typeIndex] -= memorySize;
-    if (resourceType == ResourceType::Texture2D || resourceType == ResourceType::Buffer)
+    if (AngleUwpTraceEnabled() &&
+        (resourceType == ResourceType::Texture2D || resourceType == ResourceType::Buffer))
     {
         GeckoW10mAngleStep(resourceType == ResourceType::Texture2D ? "textures" : "buffers",
                          before, mAllocatedResourceDeviceMemory[typeIndex]);

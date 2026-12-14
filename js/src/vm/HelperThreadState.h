@@ -375,7 +375,7 @@ class GlobalHelperThreadState {
   bool canStartWasmPartialTier2CompileTask(
       const AutoLockHelperThreadState& lock);
   bool canStartPromiseHelperTask(const AutoLockHelperThreadState& lock);
-#if defined(GECKO_W10M)
+#if defined(GECKO_W10M) && (defined(_M_ARM) || defined(__arm__))
   size_t runnablePromiseTaskIndex(const AutoLockHelperThreadState& lock);
 #endif
   bool canStartBaselineCompileTask(const AutoLockHelperThreadState& lock);
@@ -663,7 +663,7 @@ struct PromiseHelperTask : OffThreadPromiseTask, public HelperThreadTask {
       : OffThreadPromiseTask(cx, promise) {}
 
 #if defined(GECKO_W10M)
-  // Set before submission; streaming tasks must not hold this scheduling gate.
+  // Used for timing on all targets and admission control on ARM32 only.
   size_t bufferedWasmCompilationBytes = 0;
   bool isLargeBufferedWasmCompilation() const {
     return bufferedWasmCompilationBytes >= LargeWasmCompilationThreshold;

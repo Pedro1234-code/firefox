@@ -8,6 +8,9 @@
 #include "MainThreadUtils.h"
 #include "RuntimeService.h"
 #include "WorkerRunnable.h"
+#if defined(GECKO_W10M)
+#  include "../../netwerk/protocol/http/StrawfoxUserAgent.h"
+#endif
 #include "WorkerScope.h"
 #include "mozilla/dom/LockManager.h"
 #include "mozilla/dom/MediaCapabilities.h"
@@ -199,6 +202,16 @@ class GetUserAgentRunnable final : public WorkerMainThreadRunnable {
 
     WorkerPrivate* workerPrivate = mWorkerRef->Private();
 
+#if defined(GECKO_W10M)
+    if (!mShouldResistFingerprinting && workerPrivate->GetPrincipal()) {
+      nsCOMPtr<nsIURI> uri;
+      workerPrivate->GetPrincipal()->GetURI(getter_AddRefs(uri));
+      if (mozilla::net::UseNfsu2UserAgent(uri)) {
+        mUA.AssignASCII(mozilla::net::kNfsu2UserAgent);
+        return true;
+      }
+    }
+#endif
     nsCOMPtr<nsPIDOMWindowInner> window = workerPrivate->GetWindow();
 
     nsresult rv =

@@ -25,6 +25,12 @@ class WindowDestroyedEvent final : public Runnable {
 
   NS_IMETHOD Run() override;
 
+#if defined(GECKO_W10M)
+  static void SetWasmWorkersPending(uint64_t aWindowId, bool aPending);
+  static bool BeginWorkerWindowRelease(uint64_t aWindowId);
+  static void EndWorkerWindowRelease(uint64_t aWindowId);
+#endif
+
  private:
   uint64_t mID;
   Phase mPhase;

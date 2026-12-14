@@ -40,7 +40,9 @@ struct PromiseHelperTask;
 
 #if defined(GECKO_W10M)
 static constexpr size_t LargeWasmCompilationThreshold = 16 * 1024 * 1024;
+#  if defined(_M_ARM) || defined(__arm__)
 static constexpr uint32_t LargeWasmCompilationTasks = 2;
+#  endif
 #endif
 
 namespace frontend {

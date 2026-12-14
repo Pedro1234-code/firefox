@@ -37,7 +37,7 @@
 #include "mozilla/mscom/EnsureMTA.h"
 #include "nsPrintfCString.h"
 #include "nsThreadUtils.h"
-#if defined(GECKO_W10M)
+#if defined(GECKO_W10M) && (defined(_M_ARM) || defined(__arm__))
 #  include "mozilla/TimeStamp.h"
 // The shell's diagnostics log.
 extern "C" void GeckoW10mNote(const char* aText);
@@ -435,7 +435,7 @@ class D3D11DXVA2Manager : public DXVA2Manager {
   RefPtr<ID3D11VideoDecoder> mDecoder;
   RefPtr<layers::SyncObjectClient> mSyncObject;
   RefPtr<VideoProcessorD3D11> mProcessor;
-#if defined(GECKO_W10M)
+#if defined(GECKO_W10M) && (defined(_M_ARM) || defined(__arm__))
   // Waits for a converted frame to be finished before it goes to the
   // compositor (see CopyTextureToImage), and counts how long that takes.
   void WaitForConvertedFrame();
@@ -1380,7 +1380,7 @@ HRESULT D3D11DXVA2Manager::CopyTextureToImage(
         return E_FAIL;
       }
     }
-#if defined(GECKO_W10M)
+#if defined(GECKO_W10M) && (defined(_M_ARM) || defined(__arm__))
     // Frames that stay on the GPU (feature level 9_3, nothing shared) have
     // nothing between the conversion and the compositor: no keyed mutex, no
     // fence, no sync object. The compositor drew frames the Adreno had not
@@ -1429,7 +1429,7 @@ HRESULT D3D11DXVA2Manager::CopyTextureToImage(
   return S_OK;
 }
 
-#if defined(GECKO_W10M)
+#if defined(GECKO_W10M) && (defined(_M_ARM) || defined(__arm__))
 void D3D11DXVA2Manager::WaitForConvertedFrame() {
   if (mConvertedQueryFailed) {
     return;

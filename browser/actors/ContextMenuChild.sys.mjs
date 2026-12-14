@@ -46,6 +46,32 @@ export class ContextMenuChild extends JSWindowActorChild {
 
   receiveMessage(message) {
     switch (message.name) {
+      case "DesktopMode:LaunchWineExecutable": {
+        const window = this.contentWindow;
+        const document = window?.document;
+        if (this.browsingContext.parent ||
+            document?.documentURI !== "https://developer.puter.com/labs/wine-web/" ||
+            document.nodePrincipal.originNoSuffix !== "https://developer.puter.com") {
+          return 203;
+        }
+        if (document.readyState !== "complete") return 0;
+        if (!window.crossOriginIsolated) return 201;
+        if (!window.navigator.gpu) return 202;
+
+        const picker = document.getElementById("in-file");
+        if (!(picker instanceof window.HTMLInputElement) || picker.type !== "file") {
+          return 0;
+        }
+        const file = message.data.file;
+        if (!file?.size || !/\.exe$/i.test(file.name)) return 203;
+
+        const transfer = new window.DataTransfer();
+        transfer.items.add(file);
+        picker.files = transfer.files;
+        picker.dispatchEvent(new window.Event("change", { bubbles: true }));
+        return 200;
+      }
+
       case "ContextMenu:GetFrameTitle": {
         let target = lazy.ContentDOMReference.resolve(
           message.data.targetIdentifier

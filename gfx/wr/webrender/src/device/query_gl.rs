@@ -277,7 +277,7 @@ pub struct GpuMarker {
 
 impl GpuMarker {
     fn new(gl: &Rc<dyn gl::Gl>, message: &str, debug_method: GpuDebugMethod) -> Self {
-        {
+        if crate::device::gecko_w10m_trace_enabled() {
             static MARKERS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
             let n = MARKERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             if n <= 30 {

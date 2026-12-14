@@ -135,6 +135,9 @@
 #include "nsMixedContentBlocker.h"
 #include "nsNetCID.h"
 #include "nsNetUtil.h"
+#if defined(GECKO_W10M)
+#  include "StrawfoxUserAgent.h"
+#endif
 #include "nsPrintfCString.h"
 #include "nsQueryObject.h"
 #include "nsStreamUtils.h"
@@ -7871,11 +7874,16 @@ nsHttpChannel::AsyncOpen(nsIStreamListener* aListener) {
   // Note that we don't recalculate the header if it has been modified since the
   // channel was created because we want to preserve the modified header.
   if (!LoadIsUserAgentHeaderModified()) {
-    rv = mRequestHead.SetHeader(
-        nsHttp::User_Agent,
-        gHttpHandler->UserAgent(nsContentUtils::ShouldResistFingerprinting(
-            this, RFPTarget::HttpUserAgent)),
-        false, nsHttpHeaderArray::eVarietyRequestEnforceDefault);
+    const bool resistUA = nsContentUtils::ShouldResistFingerprinting(
+        this, RFPTarget::HttpUserAgent);
+    const nsACString* userAgent = &gHttpHandler->UserAgent(resistUA);
+#if defined(GECKO_W10M)
+    if (!resistUA && UseNfsu2UserAgent(mURI)) {
+      userAgent = &kNfsu2UserAgent.AsString();
+    }
+#endif
+    rv = mRequestHead.SetHeader(nsHttp::User_Agent, *userAgent, false,
+                                nsHttpHeaderArray::eVarietyRequestEnforceDefault);
     MOZ_ASSERT(NS_SUCCEEDED(rv));
   }
 

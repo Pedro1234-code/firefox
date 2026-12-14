@@ -336,15 +336,39 @@ void Sample(bool checkpoint) {
 void Tick(nsITimer*, void*) { Sample(false); }
 }  // namespace
 
+extern "C" bool GeckoW10mShouldCollectBeforeWasm(uint64_t aBytes,
+                                                  uint64_t aLiveBytes) {
+  // Never block a worker on the main thread for speculative reclamation.
+  // Leave room for module compilation and rendering during startup. This
+  // threshold only triggers GC/CC; the commit policy is checked separately.
+  constexpr uint64_t kStartupMargin = 512 * MiB;
+  if (aBytes < kStartupMargin || aLiveBytes < kStartupMargin ||
+      !NS_IsMainThread() || sStopped) {
+    return false;
+  }
+  APP_MEMORY_INFORMATION app{};
+  return ReadAppMemory(app) == ERROR_SUCCESS &&
+         (app.AvailableCommit < aBytes ||
+          app.AvailableCommit - aBytes < kStartupMargin);
+}
+
 extern "C" bool GeckoW10mAllowLargeWasmCommit(uint64_t aBytes) {
   if (aBytes < 64 * MiB) {
     return true;
   }
-  constexpr uint64_t kBrowserHeadroom = 256 * MiB;
   APP_MEMORY_INFORMATION app{};
-  return ReadAppMemory(app) != ERROR_SUCCESS ||
-         (app.AvailableCommit >= kBrowserHeadroom &&
-          aBytes <= app.AvailableCommit - kBrowserHeadroom);
+  if (ReadAppMemory(app) != ERROR_SUCCESS) {
+    return true;  // Let VirtualAlloc decide when the quota is unavailable.
+  }
+#if defined(_M_ARM) || defined(__arm__)
+  constexpr uint64_t kBrowserHeadroom = 256 * MiB;
+  return app.AvailableCommit >= kBrowserHeadroom &&
+         aBytes <= app.AvailableCommit - kBrowserHeadroom;
+#else
+  // AvailableCommit already accounts for the app's current usage. A fixed
+  // extra margin rejects otherwise valid Wasm allocations and memory.grow.
+  return aBytes <= app.AvailableCommit;
+#endif
 }
 
 extern "C" void GeckoW10mAllocationFailure(const char* stage,

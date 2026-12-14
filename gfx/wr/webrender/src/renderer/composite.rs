@@ -533,7 +533,7 @@ impl Renderer {
         // GeckoW10m: how many times over the screen this pass draws -- the
         // clear, the opaque tiles, the blended ones -- summed up every 300
         // composites with the rest of the composite stats.
-        {
+        if crate::device::gecko_w10m_trace_enabled() {
             let fb = draw_target.dimensions();
             let fb_area = (fb.width.max(1) as f32) * (fb.height.max(1) as f32);
             let cleared = match partial_present_mode {

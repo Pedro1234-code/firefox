@@ -695,6 +695,16 @@ void GPUProcessManager::ResetCompositors() {
 }
 
 void GPUProcessManager::SimulateDeviceReset() {
+#if defined(XP_WIN) && defined(GECKO_W10M)
+  if (!mProcess && gfxPlatform::IsHeadless()) {
+    // Exercise the same teardown and recreation order as a real reset.
+    // CompositorUpdated() would recreate the D3D11 devices synchronously.
+    DeviceManagerDx::Get()->ForceDeviceReset(
+        ForcedDeviceResetReason::COMPOSITOR_UPDATED);
+    wr::RenderThread::Get()->SimulateDeviceReset();
+    return;
+  }
+#endif
   // Make sure we rebuild environment and configuration for accelerated
   // features.
   gfxPlatform::GetPlatform()->CompositorUpdated();
@@ -852,6 +862,19 @@ void GPUProcessManager::NotifyDeviceReset(DeviceResetReason aReason,
         }));
     return;
   }
+
+#if defined(XP_WIN) && defined(GECKO_W10M)
+  if (XRE_IsParentProcess() && gfxPlatform::IsHeadless()) {
+    // The headless parent must destroy its in-process renderers and release
+    // their EGL resources before trying to recreate the D3D11 devices.
+    // MaybeResetAndReacquireDevices would consume the reset reason here,
+    // preventing HandleDeviceReset from reinitializing the platform later.
+    if (auto* gpm = GPUProcessManager::Get()) {
+      gpm->OnInProcessDeviceReset(aReason, aPlace);
+    }
+    return;
+  }
+#endif
 
 #ifdef XP_WIN
   // Reset and reinitialize the compositor devices
